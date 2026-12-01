@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import Fastify from 'fastify';
+import { registerAuth } from './api/auth.ts';
 import { registerRoutes } from './api/routes.ts';
 import { loadConfig, type Config } from './config.ts';
 import { closePool, ensureDatabaseExists, migrateToLatest } from './db.ts';
@@ -42,6 +43,7 @@ export async function buildServer(config: Config = loadConfig()) {
   });
   const worker = new Worker(model, app.log, config.workerPollMs);
 
+  registerAuth(app);
   await registerRoutes(app, {
     config,
     registry,

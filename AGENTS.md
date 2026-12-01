@@ -38,13 +38,14 @@ This repo is the GROOMRS snow-model service: self-hosted Open-Meteo weather → 
 
 Project skills are in `.claude/skills/`. Load the matching one before working in its area:
 
-| Skill                  | When                                                                                              |
-| ---------------------- | ------------------------------------------------------------------------------------------------- |
-| `snowpack-runtime`     | Changing the ini template, SMET forcing, output parsing, checkpoints, or running SNOWPACK by hand |
-| `open-meteo-self-host` | Weather fetching, the cache, model choice, or Open-Meteo container issues                         |
-| `db-migrations`        | Any schema change                                                                                 |
-| `snow-model-testing`   | Writing or debugging tests, fixtures or CI                                                        |
-| `add-a-resort`         | Adding or changing a resort config                                                                |
-| `api-docs`             | Any client-visible API change: routes, the contract, job semantics, errors. Updates `docs/api/`   |
+| Skill                  | When                                                                                                 |
+| ---------------------- | ---------------------------------------------------------------------------------------------------- |
+| `snowpack-runtime`     | Changing the ini template, SMET forcing, output parsing, checkpoints, or running SNOWPACK by hand    |
+| `open-meteo-self-host` | Weather fetching, the cache, model choice, or Open-Meteo container issues                            |
+| `db-migrations`        | Any schema change                                                                                    |
+| `snow-model-testing`   | Writing or debugging tests, fixtures or CI                                                           |
+| `add-a-resort`         | Adding or changing a resort config                                                                   |
+| `ngrok-tunnel`         | The API key, `mise run tunnel`/`tunnel-service`, the ngrok domain, or Boxel not reaching the service |
+| `api-docs`             | Any client-visible API change: routes, the contract, job semantics, errors. Updates `docs/api/`      |
 
 **Keep the skills current.** When you learn something non-obvious here (a SNOWPACK quirk, an Open-Meteo coverage gap, a failure mode and its fix), add it to the relevant skill, or create a new skill, in the same change. Skills are how the next agent avoids relearning it.

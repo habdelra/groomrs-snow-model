@@ -15,3 +15,6 @@ PGDATABASE = "groomrs_snow_model"
 OPEN_METEO_URL = "http://127.0.0.1:8080"
 SNOW_MODEL_URL = "http://127.0.0.1:8090"
 DATA_DIR = "{{config_root}}/data"
+# Local secrets and tunnel settings (SNOW_MODEL_API_KEY, NGROK_URL), gitignored.
+# `mise run key:create … --env` writes the key.
+_.file = { path = ".env", redact = true }

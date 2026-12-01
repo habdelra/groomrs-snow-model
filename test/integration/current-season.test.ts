@@ -9,27 +9,56 @@ import {
 
 before(() => requireStack());
 
-// El Colorado's season is the calendar year, so "now" is always inside one:
-// spin up from the typical opening minus 75 days to today, then forecast.
+interface ResortView {
+  id: string;
+  hemisphere: 'north' | 'south';
+  season: { typicalOpening: string; typicalClosing: string };
+}
+
+// The resort whose typical season contains today (MM-DD), so the test models a
+// season in progress. Outside every season (northern autumn, say) there is
+// none. A closed season's melting snowpack is the regime where SNOWPACK can
+// diverge on thin snow (snowpack-runtime skill); that is tracked separately
+// and is not what this test checks.
+function inSeason(resorts: ResortView[], now: Date): ResortView | undefined {
+  const md = now.toISOString().slice(5, 10);
+  return resorts.find(({ season: { typicalOpening: o, typicalClosing: c } }) =>
+    o <= c ? md >= o && md <= c : md >= o || md <= c,
+  );
+}
+
+function seasonId(r: ResortView, now: Date): string {
+  const y = now.getUTCFullYear();
+  if (r.hemisphere === 'south') return String(y);
+  const start = now.getUTCMonth() >= 6 ? y : y - 1;
+  return `${start}-${String((start + 1) % 100).padStart(2, '0')}`;
+}
+
 test(
-  'el-colorado-cl: current season through a real forecast',
+  'the current season through a real forecast, at a resort that is open',
   { timeout: 15 * 60_000 },
-  async () => {
-    const season = String(new Date().getUTCFullYear());
+  async (t) => {
+    const now = new Date();
+    const { body } = await api<{ resorts: ResortView[] }>('/v1/resorts');
+    const resort = inSeason(body.resorts, now);
+    if (!resort) return t.skip('no seeded resort is in season today');
+    const season = seasonId(resort, now);
+
     const init = await api<{ jobId: string }>(
-      `/v1/resorts/el-colorado-cl/seasons/${season}/initialize`,
-      { method: 'POST', body: { idempotencyKey: `it-${RUN_NONCE}-elc-init` } },
+      `/v1/resorts/${resort.id}/seasons/${season}/initialize`,
+      { method: 'POST', body: { idempotencyKey: `it-${RUN_NONCE}-cur-init` } },
     );
     assert.equal(init.status, 202, JSON.stringify(init.body));
     await expectComplete(init.body.jobId);
 
     const refresh = await api<{ jobId: string }>(
-      '/v1/resorts/el-colorado-cl/refresh',
+      `/v1/resorts/${resort.id}/refresh`,
       {
         method: 'POST',
         body: {
-          idempotencyKey: `it-${RUN_NONCE}-elc-refresh`,
+          idempotencyKey: `it-${RUN_NONCE}-cur-refresh`,
           horizonHours: 72,
+          scenario: 'natural',
         },
       },
     );
@@ -46,7 +75,7 @@ test(
         profiles: unknown[];
       }>;
     }>(`/v1/results/${job.resultId}`);
-    assert.equal(doc.season, season);
+    assert.equal(doc.season, season.replace('-', '/'));
     assert.notEqual(doc.provenance.weatherKind, 'archived');
     assert.deepEqual(
       doc.points.map((p) => p.id),

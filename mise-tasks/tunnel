@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+#MISE description="Expose the local service over HTTPS with ngrok, refusing unless the API key is enforced. NGROK_URL in .env picks the domain"
+set -euo pipefail
+cd "$MISE_PROJECT_ROOT"
+
+# Boxel calls the service through this tunnel. Its operations name the URL and
+# a key's approval is tied to the host, so keep the domain stable: set NGROK_URL
+# (for example https://<your-name>.ngrok-free.app, the account's dev domain) in
+# .env. Without it ngrok uses the account's default domain.
+url="${SNOW_MODEL_URL:-http://127.0.0.1:8090}"
+port="${url##*:}"
+
+if [[ -z "${SNOW_MODEL_API_KEY:-}" ]]; then
+  echo "tunnel: SNOW_MODEL_API_KEY is not set in .env, so the tunnel can't check the service. Run: mise run key:create --name <who> --email <email> --env" >&2
+  exit 1
+fi
+# Prove the running service enforces the key before exposing it.
+code="$(curl -s -o /dev/null -w '%{http_code}' "$url/v1/resorts" || true)"
+if [[ "$code" != "401" ]]; then
+  echo "tunnel: $url/v1/resorts answered $code without a key, not 401. Is the service current? mise run stack:up" >&2
+  exit 1
+fi
+code="$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $SNOW_MODEL_API_KEY" "$url/v1/resorts" || true)"
+if [[ "$code" != "200" ]]; then
+  echo "tunnel: $url/v1/resorts answered $code with SNOW_MODEL_API_KEY from .env, not 200. Is that key live? mise run key:list" >&2
+  exit 1
+fi
+
+args=(http "127.0.0.1:$port" --log stdout --log-format logfmt)
+[[ -n "${NGROK_URL:-}" ]] && args+=(--url "$NGROK_URL")
+exec ngrok "${args[@]}" "$@"

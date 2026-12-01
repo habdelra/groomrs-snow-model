@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Revoke an API key by id or prefix; it stops working at once and stays listed"
+set -euo pipefail
+cd "$MISE_PROJECT_ROOT"
+exec node scripts/api-keys.ts revoke "$@"

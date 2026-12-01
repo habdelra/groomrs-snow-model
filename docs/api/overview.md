@@ -8,11 +8,20 @@ It does not interpret them. There are no condition labels, carving scores or con
 
 ## Base URL and authentication
 
-| Environment            | Base URL                |
-| ---------------------- | ----------------------- |
-| Local (Docker Compose) | `http://127.0.0.1:8090` |
+| Environment                          | Base URL                                    |
+| ------------------------------------ | ------------------------------------------- |
+| Local (Docker Compose)               | `http://127.0.0.1:8090`                     |
+| Local, tunnelled (`mise run tunnel`) | the ngrok domain in `NGROK_URL`, over HTTPS |
 
-Stage 1 has **no authentication**. The Compose stack binds the port to `127.0.0.1` only.
+Every request except [`GET /health/live`](endpoints.md#get-healthlive) must carry an API key issued to the caller ([how keys are issued](../api-keys.md)):
+
+```http
+Authorization: Bearer <key>
+```
+
+A request without a key, or with a key that is unknown or revoked, gets `401` with `error: "unauthorized"` and a `WWW-Authenticate: Bearer` header ([Errors](errors.md)). The key is accepted only in the `Authorization` header, never in the query string.
+
+Boxel calls the service through `callApi` operations whose `authorization` header takes the key from a workspace key share (`Bearer {{apiKey}}`). A request through an ngrok free domain should also send `ngrok-skip-browser-warning: 1`, so ngrok never answers with its browser interstitial instead of the API.
 
 All request and response bodies are JSON (`application/json`), except the [native run files](endpoints.md#get-v1runsrunidfilespath), which are plain text. Send `content-type: application/json` with every `POST` body.
 

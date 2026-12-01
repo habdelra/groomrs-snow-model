@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
-import { api, requireStack } from '../helpers/api.ts';
+import { BASE_URL, api, requireStack } from '../helpers/api.ts';
 
 before(() => requireStack());
 
@@ -27,4 +27,16 @@ test('the contract schema is published', async () => {
   assert.equal(status, 200);
   assert.equal(body.schemaVersion, 'groomrs-snow-model/v1');
   assert.ok(body.resultDocument);
+});
+
+test('a request without a live API key is refused', async () => {
+  const missing = await api<{ error: string }>('/v1/resorts', { auth: false });
+  assert.equal(missing.status, 401);
+  assert.equal(missing.body.error, 'unauthorized');
+  const wrong = await fetch(`${BASE_URL}/v1/resorts`, {
+    headers: { authorization: 'Bearer gsm_not-a-key-not-a-key-not-a-key-xx' },
+  });
+  assert.equal(wrong.status, 401);
+  const live = await api('/health/live', { auth: false });
+  assert.equal(live.status, 200);
 });

@@ -4,7 +4,7 @@ The GROOMRS snow-model service. For each configured ski resort it pulls hourly w
 
 It is the "separate snow-model service" in the GROOMRS system architecture (`groomrs-design/groomrs-system-architecture.md`). Boxel's scheduling pipeline calls it, normalizes the result and publishes cards.
 
-**Building the scheduled jobs that call this service?** Start with `groomrs-design/groomrs-observations-automation-handoff.md`. It says what is ready on both sides, what the forecast-refresh automation has to send and ask for, and what this service still needs before Boxel can call it: hosting, authentication, and a season initialized per resort. The calls themselves are in [API (v1)](#api-v1) and [`docs/observations.md`](docs/observations.md).
+**Building the scheduled jobs that call this service?** Start with `groomrs-design/groomrs-observations-automation-handoff.md`. It says what is ready on both sides, what the forecast-refresh automation has to send and ask for, and what this service still needs before Boxel can call it: a season initialized per resort, and a stable way to reach it (see [Calling it from Boxel](#calling-it-from-boxel)). The calls themselves are in [API (v1)](#api-v1) and [`docs/observations.md`](docs/observations.md).
 
 **What it does not do:**
 
@@ -14,7 +14,7 @@ It is the "separate snow-model service" in the GROOMRS system architecture (`gro
 
 ## Stage 1 scope
 
-- Runs locally under Docker Compose, with no authentication.
+- Runs locally under Docker Compose. Every caller needs an API key issued to them (stored hashed, see [`docs/api-keys.md`](docs/api-keys.md)), and `mise run tunnel` exposes the service to Boxel over ngrok.
 - Two snowpacks per point: **natural** (weather only) and **managed** (weather plus observed grooming and machine snow). See [`docs/observations.md`](docs/observations.md).
 - No snowmaking is assumed over the forecast, and no per-resort production rate or base-depth bias is learned yet.
 - Seed resorts: Blue Mountain (PA), Vail (CO) and El Colorado (Chile).
@@ -57,37 +57,44 @@ curl -s 'localhost:8090/v1/results/<resultId>?profileDepthCm=20'
 
 Run everything through mise. It activates the pinned toolchain and the host-side environment (`PG*`, `OPEN_METEO_URL`, `SNOW_MODEL_URL`, `DATA_DIR`). Task scripts live in `mise-tasks/`; `mise tasks` lists them.
 
-| Task                                                      | What it does                                                                                                                                                                                                                                                     |
-| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mise run stack:up`                                       | Build and start the Compose stack, waiting until every service is healthy.                                                                                                                                                                                       |
-| `mise run stack:down`                                     | Stop it. `mise run stack:down -- -v` also deletes the volumes (database, model data, Open-Meteo cache).                                                                                                                                                          |
-| `mise run stack:logs [service]`                           | Follow logs from `snow-model`, `open-meteo` or `postgres`.                                                                                                                                                                                                       |
-| `mise run dev`                                            | Run the service on the host with `node --watch`, against the Compose Postgres and Open-Meteo. Stops the containerized service so port 8090 is free. Without a local `snowpack` binary it runs SNOWPACK from the service image (`scripts/snowpack-in-docker.sh`). |
-| `mise run start`                                          | Run the service on the host without watching.                                                                                                                                                                                                                    |
-| `mise run migrate`                                        | Create the database if it's missing, then apply migrations. Also `migrate down [n]`, `migrate create <name>`, `migrate create-removal <name>`.                                                                                                                   |
-| `mise run probe:open-meteo [resortId…] [-- --models a,b]` | Report variable completeness, history reach and forecast reach per point and model.                                                                                                                                                                              |
-| `mise run typecheck`                                      | `tsc --noEmit`.                                                                                                                                                                                                                                                  |
-| `mise run lint` / `mise run lint:fix`                     | ESLint and Prettier.                                                                                                                                                                                                                                             |
-| `mise run test`                                           | Unit tests. No services needed.                                                                                                                                                                                                                                  |
-| `mise run test:integration`                               | Integration tests against the running stack.                                                                                                                                                                                                                     |
-| `mise run test:all`                                       | Both.                                                                                                                                                                                                                                                            |
+| Task                                                                        | What it does                                                                                                                                                                                                                                                     |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mise run stack:up`                                                         | Build and start the Compose stack, waiting until every service is healthy.                                                                                                                                                                                       |
+| `mise run stack:down`                                                       | Stop it. `mise run stack:down -- -v` also deletes the volumes (database, model data, Open-Meteo cache).                                                                                                                                                          |
+| `mise run stack:logs [service]`                                             | Follow logs from `snow-model`, `open-meteo` or `postgres`.                                                                                                                                                                                                       |
+| `mise run dev`                                                              | Run the service on the host with `node --watch`, against the Compose Postgres and Open-Meteo. Stops the containerized service so port 8090 is free. Without a local `snowpack` binary it runs SNOWPACK from the service image (`scripts/snowpack-in-docker.sh`). |
+| `mise run start`                                                            | Run the service on the host without watching.                                                                                                                                                                                                                    |
+| `mise run migrate`                                                          | Create the database if it's missing, then apply migrations. Also `migrate down [n]`, `migrate create <name>`, `migrate create-removal <name>`.                                                                                                                   |
+| `mise run probe:open-meteo [resortId…] [-- --models a,b]`                   | Report variable completeness, history reach and forecast reach per point and model.                                                                                                                                                                              |
+| `mise run key:create --name <who> --email <email> [--env\|--raw] [--stdin]` | Issue an API key to a person; only its hash is stored. See [`docs/api-keys.md`](docs/api-keys.md).                                                                                                                                                               |
+| `mise run key:list` / `mise run key:revoke <id\|prefix>`                    | List keys (never the keys themselves), or revoke one.                                                                                                                                                                                                            |
+| `mise run key:copy`                                                         | Copy `.env`'s `SNOW_MODEL_API_KEY` to the clipboard without printing it.                                                                                                                                                                                         |
+| `mise run tunnel`                                                           | Expose the service over HTTPS with ngrok at `NGROK_URL`. Refuses unless the running service rejects a request without the key and accepts the key in `.env`.                                                                                                     |
+| `mise run tunnel-service [install\|uninstall\|status\|logs]`                | Run `tunnel` as a systemd user service that restarts on exit and outlives the terminal. `loginctl enable-linger $USER` also keeps it up without a login and starts it at boot.                                                                                   |
+| `mise run typecheck`                                                        | `tsc --noEmit`.                                                                                                                                                                                                                                                  |
+| `mise run lint` / `mise run lint:fix`                                       | ESLint and Prettier.                                                                                                                                                                                                                                             |
+| `mise run test`                                                             | Unit tests. No services needed.                                                                                                                                                                                                                                  |
+| `mise run test:integration`                                                 | Integration tests against the running stack.                                                                                                                                                                                                                     |
+| `mise run test:all`                                                         | Both.                                                                                                                                                                                                                                                            |
 
 There is no build step. Node 24 runs the TypeScript directly (type stripping), so `node src/server.ts` is the entry point both on the host and in the container.
 
 ## Configuration
 
-| Variable                            | Default                 |                                                                                                                          |
-| ----------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `DATABASE_URL`                      | –                       | Postgres connection string. When unset, node-postgres reads `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` and `PGDATABASE`. |
-| `PGSSLMODE`                         | –                       | Set to `require` for a managed Postgres such as RDS.                                                                     |
-| `AUTO_MIGRATE`                      | `true`                  | Create the database if missing and run migrations on startup.                                                            |
-| `OPEN_METEO_URL`                    | `http://127.0.0.1:8080` | Base URL of the Open-Meteo API (self-hosted or hosted).                                                                  |
-| `DATA_DIR`                          | `./data`                | Root for weather cache, run directories, checkpoints and results.                                                        |
-| `PORT` / `HOST`                     | `8090` / `127.0.0.1`    | Listen address (`0.0.0.0` in the container).                                                                             |
-| `SNOWPACK_BIN`                      | `snowpack`              | SNOWPACK executable.                                                                                                     |
-| `SNOWPACK_TIMEOUT_MS`               | `900000`                | Per-run timeout.                                                                                                         |
-| `WORKER_ENABLED` / `WORKER_POLL_MS` | `true` / `1000`         | In-process job worker.                                                                                                   |
-| `OPEN_METEO_CACHE_SIZE`             | `4GB`                   | Compose only: Open-Meteo's on-disk cache, preallocated at full size.                                                     |
+| Variable                            | Default                 |                                                                                                                                       |
+| ----------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                      | –                       | Postgres connection string. When unset, node-postgres reads `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` and `PGDATABASE`.              |
+| `PGSSLMODE`                         | –                       | Set to `require` for a managed Postgres such as RDS.                                                                                  |
+| `AUTO_MIGRATE`                      | `true`                  | Create the database if missing and run migrations on startup.                                                                         |
+| `OPEN_METEO_URL`                    | `http://127.0.0.1:8080` | Base URL of the Open-Meteo API (self-hosted or hosted).                                                                               |
+| `DATA_DIR`                          | `./data`                | Root for weather cache, run directories, checkpoints and results.                                                                     |
+| `PORT` / `HOST`                     | `8090` / `127.0.0.1`    | Listen address (`0.0.0.0` in the container).                                                                                          |
+| `SNOWPACK_BIN`                      | `snowpack`              | SNOWPACK executable.                                                                                                                  |
+| `SNOWPACK_TIMEOUT_MS`               | `900000`                | Per-run timeout.                                                                                                                      |
+| `WORKER_ENABLED` / `WORKER_POLL_MS` | `true` / `1000`         | In-process job worker.                                                                                                                |
+| `SNOW_MODEL_API_KEY`                | –                       | Host-side only: the key the local tools, integration tests and `mise run tunnel` call with. In `.env`, written by `key:create --env`. |
+| `NGROK_URL`                         | –                       | `mise run tunnel` only: the ngrok domain to serve on, such as `https://<name>.ngrok-free.app`.                                        |
+| `OPEN_METEO_CACHE_SIZE`             | `4GB`                   | Compose only: Open-Meteo's on-disk cache, preallocated at full size.                                                                  |
 
 ## API (v1)
 
@@ -190,6 +197,24 @@ Add `config/resorts/<id>.yaml` (elevations in metres; cite your sources), run `m
   - El Colorado's current season through a live forecast.
 
 CI (`.github/workflows/ci.yml`) runs the type check, lint and unit tests in one job, and the integration suite against the Compose stack in another.
+
+## Calling it from Boxel
+
+Boxel's automations call the service through `callApi` operations, so it has to be reachable over HTTPS with a key. Until it is hosted, it runs here and ngrok tunnels to it:
+
+```sh
+mise run key:create --name "Local tools" --email <you> --env   # key for the local tools, in .env
+mise run tunnel-service install   # ngrok on NGROK_URL, kept running; refuses unless keys are enforced
+mise run key:create --name "Boxel <workspace> automations" --email <you> --raw \
+  | boxel keys add groomrs-snow-model --stdin                  # Boxel's own key, never displayed
+```
+
+- **Keep the domain stable.** A Boxel key approval is tied to the host its operation sends to, so a new URL means new operations and a new approval. Put the account's ngrok dev domain in `.env` as `NGROK_URL`.
+- **Full setup, operations and gotchas:** [`docs/tunnel.md`](docs/tunnel.md).
+- **Initialize each resort's season** before its first refresh (`POST /v1/resorts/:id/seasons/:season/initialize`). A refresh is blocked until then.
+- **Keep the tunnel running** with `mise run tunnel-service install`: a systemd user service that restarts it whenever it exits. The Compose stack restarts with Docker. A run while either is down gets an error from ngrok, and the automation retries on its next tick.
+
+See [authentication](docs/api/overview.md#base-url-and-authentication) for what callers send.
 
 ## Licences and attribution
 
