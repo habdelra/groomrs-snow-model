@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+#MISE description="Generate a new API key into .env (SNOW_MODEL_API_KEYS). --rotate keeps the old key valid beside the new one"
+set -euo pipefail
+cd "$MISE_PROJECT_ROOT"
+
+# The key is written to .env (gitignored, mode 600) and never printed.
+# `mise run key:copy` puts it on the clipboard for pasting into Boxel's
+# secure window. Restart the service afterwards: mise run stack:up.
+rotate=false
+[[ "${1:-}" == "--rotate" ]] && rotate=true
+
+touch .env
+chmod 600 .env
+new="gsm_$(openssl rand -base64 33 | tr '+/' '-_' | tr -d '=\n')"
+old="$(sed -n 's/^SNOW_MODEL_API_KEYS=//p' .env | tail -1)"
+if [[ -n "$old" && "$rotate" == false ]]; then
+  echo "key:new: .env already has SNOW_MODEL_API_KEYS. Pass --rotate to add a new key and keep the old one, or remove the line first." >&2
+  exit 1
+fi
+value="$new"
+# On rotation the new key goes first (key:copy and the tests use the first),
+# and the newest old key stays valid until it is removed from .env by hand.
+[[ "$rotate" == true && -n "$old" ]] && value="$new,${old%%,*}"
+grep -v '^SNOW_MODEL_API_KEYS=' .env > .env.tmp || true
+echo "SNOW_MODEL_API_KEYS=$value" >> .env.tmp
+mv .env.tmp .env
+chmod 600 .env
+echo "key:new: wrote a new key to .env. Next: mise run stack:up, then mise run key:copy to paste it into Boxel."

@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { parseApiKeys } from './api/auth.ts';
 
 // Service configuration, read once from the environment.
 //
@@ -18,6 +19,8 @@ export interface Config {
   workerEnabled: boolean;
   workerPollMs: number;
   serviceVersion: string;
+  // Keys a caller may send as `Authorization: Bearer <key>`. Empty: no auth.
+  apiKeys: string[];
 }
 
 function bool(value: string | undefined, fallback: boolean): boolean {
@@ -51,5 +54,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     workerEnabled: bool(env.WORKER_ENABLED, true),
     workerPollMs: int(env.WORKER_POLL_MS, 1000),
     serviceVersion: SERVICE_VERSION,
+    apiKeys: parseApiKeys(env.SNOW_MODEL_API_KEYS),
   };
 }

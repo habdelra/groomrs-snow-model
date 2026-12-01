@@ -6,18 +6,32 @@ export const BASE_URL = (
   process.env.SNOW_MODEL_URL ?? 'http://127.0.0.1:8090'
 ).replace(/\/$/, '');
 
+// The stack's first API key, when it has any (SNOW_MODEL_API_KEYS in .env).
+export const API_KEY = (process.env.SNOW_MODEL_API_KEYS ?? '')
+  .split(',')
+  .map((k) => k.trim())
+  .find((k) => k.length > 0);
+
+export function authHeaders(): Record<string, string> {
+  return API_KEY ? { authorization: `Bearer ${API_KEY}` } : {};
+}
+
 // Idempotency keys are unique per test process, so reruns against the same
 // database create fresh jobs.
 export const RUN_NONCE = `${Date.now().toString(36)}-${process.pid}`;
 
 export async function api<T = unknown>(
   path: string,
-  init: { method?: string; body?: unknown } = {},
+  init: { method?: string; body?: unknown; auth?: boolean } = {},
 ): Promise<{ status: number; body: T; headers: Headers }> {
   const res = await fetch(`${BASE_URL}${path}`, {
     method: init.method ?? 'GET',
-    headers:
-      init.body === undefined ? {} : { 'content-type': 'application/json' },
+    headers: {
+      ...(init.auth === false ? {} : authHeaders()),
+      ...(init.body === undefined
+        ? {}
+        : { 'content-type': 'application/json' }),
+    },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   });
   const text = await res.text();
@@ -39,7 +53,9 @@ export function requireStack(timeoutMs = 120_000): Promise<void> {
     let last = '';
     while (Date.now() < deadline) {
       try {
-        const res = await fetch(`${BASE_URL}/health`);
+        const res = await fetch(`${BASE_URL}/health`, {
+          headers: authHeaders(),
+        });
         if (res.ok) return;
         last = `${res.status} ${await res.text()}`;
       } catch (err) {

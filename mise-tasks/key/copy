@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+#MISE description="Copy the current API key (the first in SNOW_MODEL_API_KEYS) to the clipboard without printing it"
+set -euo pipefail
+key="${SNOW_MODEL_API_KEYS%%,*}"
+if [[ -z "$key" ]]; then
+  echo "key:copy: SNOW_MODEL_API_KEYS is not set. Run: mise run key:new" >&2
+  exit 1
+fi
+if command -v wl-copy >/dev/null; then
+  printf %s "$key" | wl-copy
+elif command -v xclip >/dev/null; then
+  printf %s "$key" | xclip -selection clipboard
+elif command -v pbcopy >/dev/null; then
+  printf %s "$key" | pbcopy
+else
+  echo "key:copy: no clipboard tool (wl-copy, xclip or pbcopy). The key is in .env." >&2
+  exit 1
+fi
+echo "key:copy: the API key is on the clipboard."

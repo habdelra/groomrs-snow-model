@@ -9,6 +9,7 @@ These documents are for clients of the snow-model HTTP API (contract `groomrs-sn
 | [Jobs](api/jobs.md)                       | The asynchronous job lifecycle, idempotency, polling, `blocked` and `failed` reasons.                                                                               |
 | [Result document](api/result-document.md) | Field-by-field reference for the forecast result: forcing, SNOWPACK series, layer profiles.                                                                         |
 | [Errors](api/errors.md)                   | Error body shape and every error code the API returns.                                                                                                              |
+| [Tunnel](tunnel.md)                       | Operator guide: exposing the local service to Boxel over ngrok with an API key, keeping the tunnel running, rotating the key.                                       |
 | [Observations](observations.md)           | Concept guide: how grooming, snowmaking and base-depth observations are stored, amended and applied to the managed snowpack, and what SNOWPACK can and cannot take. |
 
 Start with the overview. The API documents are the reference for every route and field; [Observations](observations.md) explains the ideas behind the managed snowpack (why grooming runs one day at a time, how a base-depth reading becomes machine snow) and links back to the reference for the details.

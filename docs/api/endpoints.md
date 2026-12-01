@@ -24,7 +24,7 @@ All paths are relative to the [base URL](overview.md#base-url-and-authentication
 
 ## `GET /health`
 
-Reports whether the service can do work: SNOWPACK is installed, Open-Meteo answers, and the database is reachable.
+Reports whether the service can do work: SNOWPACK is installed, Open-Meteo answers, and the database is reachable. Needs the API key when the service has keys configured; use [`GET /health/live`](#get-healthlive) for an unauthenticated probe.
 
 **Responses**
 
@@ -58,7 +58,7 @@ Reports whether the service can do work: SNOWPACK is installed, Open-Meteo answe
 
 ## `GET /health/live`
 
-Liveness only: answers as long as the process is up, without checking dependencies.
+Liveness only: answers as long as the process is up, without checking dependencies. The one route that never needs the API key.
 
 **Response** `200`
 

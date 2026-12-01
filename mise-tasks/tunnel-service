@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+#MISE description="Run `mise run tunnel` as a systemd user service that outlives the terminal: install | uninstall | status | logs"
+set -euo pipefail
+cd "$MISE_PROJECT_ROOT"
+
+# The service restarts the tunnel whenever it exits, including while the stack
+# is still starting (the tunnel task refuses until the key is enforced). It runs
+# while you are logged in; `loginctl enable-linger $USER` keeps it running
+# without a login and starts it at boot.
+name=groomrs-snow-model-tunnel
+unit="$HOME/.config/systemd/user/$name.service"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+
+case "${1:-status}" in
+  install)
+    mise_bin="$(command -v mise)"
+    ngrok_dir="$(dirname "$(command -v ngrok)")"
+    mkdir -p "$(dirname "$unit")"
+    cat > "$unit" <<UNIT
+[Unit]
+Description=ngrok tunnel to the GROOMRS snow-model service ($MISE_PROJECT_ROOT)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=$MISE_PROJECT_ROOT
+Environment=PATH=$ngrok_dir:$(dirname "$mise_bin"):/usr/local/bin:/usr/bin:/bin
+ExecStart=$mise_bin run tunnel
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target
+UNIT
+    systemctl --user daemon-reload
+    systemctl --user enable --now "$name"
+    echo "tunnel-service: installed and started. Logs: mise run tunnel-service logs"
+    ;;
+  uninstall)
+    systemctl --user disable --now "$name" 2>/dev/null || true
+    rm -f "$unit"
+    systemctl --user daemon-reload
+    echo "tunnel-service: removed"
+    ;;
+  status) systemctl --user status "$name" --no-pager ;;
+  logs) journalctl --user -u "$name" -f ;;
+  *) echo "usage: mise run tunnel-service [install|uninstall|status|logs]" >&2; exit 2 ;;
+esac
