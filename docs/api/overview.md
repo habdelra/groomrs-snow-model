@@ -13,15 +13,13 @@ It does not interpret them. There are no condition labels, carving scores or con
 | Local (Docker Compose)               | `http://127.0.0.1:8090`                     |
 | Local, tunnelled (`mise run tunnel`) | the ngrok domain in `NGROK_URL`, over HTTPS |
 
-When the service has API keys configured (`SNOW_MODEL_API_KEYS`), every request except [`GET /health/live`](endpoints.md#get-healthlive) must carry one:
+Every request except [`GET /health/live`](endpoints.md#get-healthlive) must carry an API key issued to the caller ([how keys are issued](../api-keys.md)):
 
 ```http
 Authorization: Bearer <key>
 ```
 
-A request without a key, or with a key the service doesn't hold, gets `401` with `error: "unauthorized"` and a `WWW-Authenticate: Bearer` header ([Errors](errors.md)). The key is accepted only in the `Authorization` header, never in the query string. The service can hold several keys at once, so a new key can go live before the old one is removed.
-
-With no keys configured the API is open. That is only safe while the port is bound to `127.0.0.1`, as the Compose stack does; `mise run tunnel` refuses to expose a service that answers without a key.
+A request without a key, or with a key that is unknown or revoked, gets `401` with `error: "unauthorized"` and a `WWW-Authenticate: Bearer` header ([Errors](errors.md)). The key is accepted only in the `Authorization` header, never in the query string.
 
 Boxel calls the service through `callApi` operations whose `authorization` header takes the key from a workspace key share (`Bearer {{apiKey}}`). A request through an ngrok free domain should also send `ngrok-skip-browser-warning: 1`, so ngrok never answers with its browser interstitial instead of the API.
 

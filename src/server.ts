@@ -43,7 +43,7 @@ export async function buildServer(config: Config = loadConfig()) {
   });
   const worker = new Worker(model, app.log, config.workerPollMs);
 
-  registerAuth(app, config.apiKeys);
+  registerAuth(app);
   await registerRoutes(app, {
     config,
     registry,

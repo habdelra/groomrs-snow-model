@@ -1,34 +1,20 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { findCaller, touchApiKey, type Caller } from './keys.ts';
 
-// Shared-key authentication. When the service is configured with one or more
-// API keys (SNOW_MODEL_API_KEYS, comma-separated so a key can be rotated
-// without downtime), every route except the liveness probe needs
-// `Authorization: Bearer <key>`. With no keys configured the service is open,
-// which is only safe while it listens on 127.0.0.1.
+// Every route except the liveness probe needs `Authorization: Bearer <key>`
+// with a live key from `api_keys` (src/api/keys.ts). The caller's key name is
+// added to the request's log lines, so traffic is attributable.
 
 // Paths a caller may reach without a key. The liveness probe answers only
 // `{ ok: true }` and is what the Compose healthcheck calls.
 const OPEN_PATHS = new Set(['/health/live']);
 
-function digest(value: string): Buffer {
-  return createHash('sha256').update(value, 'utf8').digest();
-}
+export type FindCaller = (key: string) => Promise<Caller | null>;
 
-export function parseApiKeys(value: string | undefined): string[] {
-  return (value ?? '')
-    .split(',')
-    .map((k) => k.trim())
-    .filter((k) => k.length > 0);
-}
-
-// Compares fixed-length digests so neither the comparison time nor an early
-// exit reveals how much of a key matched, or its length.
-export function keyMatches(presented: string, keys: Buffer[]): boolean {
-  const d = digest(presented);
-  let match = false;
-  for (const k of keys) if (timingSafeEqual(d, k)) match = true;
-  return match;
+declare module 'fastify' {
+  interface FastifyRequest {
+    caller?: Caller;
+  }
 }
 
 function bearerToken(req: FastifyRequest): string | null {
@@ -38,19 +24,26 @@ function bearerToken(req: FastifyRequest): string | null {
   return m ? m[1]! : null;
 }
 
-export function registerAuth(app: FastifyInstance, apiKeys: string[]): void {
-  if (apiKeys.length === 0) {
-    app.log.warn(
-      'SNOW_MODEL_API_KEYS is not set: the API is unauthenticated. Only listen on 127.0.0.1 like this.',
-    );
-    return;
-  }
-  const digests = apiKeys.map(digest);
+export function registerAuth(
+  app: FastifyInstance,
+  deps: { findCaller?: FindCaller; touch?: (id: string) => Promise<void> } = {},
+): void {
+  const find = deps.findCaller ?? findCaller;
+  const touch = deps.touch ?? touchApiKey;
   app.addHook('onRequest', async (req, reply) => {
     const path = req.url.split('?', 1)[0]!;
     if (OPEN_PATHS.has(path)) return;
     const token = bearerToken(req);
-    if (token !== null && keyMatches(token, digests)) return;
+    const caller = token === null ? null : await find(token);
+    if (caller) {
+      req.caller = caller;
+      req.log = req.log.child({ apiKey: caller.name });
+      reply.log = req.log;
+      touch(caller.id).catch((err: unknown) =>
+        req.log.warn({ err }, 'could not record the key was used'),
+      );
+      return;
+    }
     return reply
       .code(401)
       .header('www-authenticate', 'Bearer')

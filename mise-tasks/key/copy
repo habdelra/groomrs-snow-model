@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-#MISE description="Copy the current API key (the first in SNOW_MODEL_API_KEYS) to the clipboard without printing it"
+#MISE description="Copy the local API key (SNOW_MODEL_API_KEY in .env) to the clipboard without printing it"
 set -euo pipefail
-key="${SNOW_MODEL_API_KEYS%%,*}"
+key="${SNOW_MODEL_API_KEY:-}"
 if [[ -z "$key" ]]; then
-  echo "key:copy: SNOW_MODEL_API_KEYS is not set. Run: mise run key:new" >&2
+  echo "key:copy: SNOW_MODEL_API_KEY is not set. Run: mise run key:create --name <who> --email <email> --env" >&2
   exit 1
 fi
 if command -v wl-copy >/dev/null; then

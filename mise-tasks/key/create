@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Issue an API key to a person: --name <who> --email <email>. --env saves it to .env as SNOW_MODEL_API_KEY instead of printing it; --raw writes only the key to stdout, for a pipe; --stdin imports an existing key"
+set -euo pipefail
+cd "$MISE_PROJECT_ROOT"
+exec node scripts/api-keys.ts create "$@"

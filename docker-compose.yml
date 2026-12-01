@@ -44,9 +44,6 @@ services:
       OPEN_METEO_URL: http://open-meteo:8080
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/groomrs_snow_model
       AUTO_MIGRATE: 'true'
-      # Comma-separated keys callers send as "Authorization: Bearer <key>".
-      # Set in .env (mise run key:new). Empty: the API is unauthenticated.
-      SNOW_MODEL_API_KEYS: ${SNOW_MODEL_API_KEYS:-}
     ports:
       - '127.0.0.1:${SNOW_MODEL_PORT_HOST:-8090}:8090'
     volumes:

@@ -6,14 +6,26 @@ export const BASE_URL = (
   process.env.SNOW_MODEL_URL ?? 'http://127.0.0.1:8090'
 ).replace(/\/$/, '');
 
-// The stack's first API key, when it has any (SNOW_MODEL_API_KEYS in .env).
-export const API_KEY = (process.env.SNOW_MODEL_API_KEYS ?? '')
-  .split(',')
-  .map((k) => k.trim())
-  .find((k) => k.length > 0);
+// The key the tests call with: SNOW_MODEL_API_KEY from .env when set,
+// otherwise one issued in the stack's database on first use (CI's fresh stack).
+let apiKey: string | undefined = process.env.SNOW_MODEL_API_KEY || undefined;
+
+async function ensureApiKey(): Promise<void> {
+  if (apiKey) return;
+  const { createApiKey } = await import('../../src/api/keys.ts');
+  const { closePool } = await import('../../src/db.ts');
+  try {
+    ({ key: apiKey } = await createApiKey({
+      name: 'integration tests',
+      email: 'tests@groomrs.invalid',
+    }));
+  } finally {
+    await closePool();
+  }
+}
 
 export function authHeaders(): Record<string, string> {
-  return API_KEY ? { authorization: `Bearer ${API_KEY}` } : {};
+  return apiKey ? { authorization: `Bearer ${apiKey}` } : {};
 }
 
 // Idempotency keys are unique per test process, so reruns against the same
@@ -53,6 +65,10 @@ export function requireStack(timeoutMs = 120_000): Promise<void> {
     let last = '';
     while (Date.now() < deadline) {
       try {
+        // The service migrates on start; wait for it before issuing a key.
+        const live = await fetch(`${BASE_URL}/health/live`);
+        if (!live.ok) throw new Error(`${live.status} from /health/live`);
+        await ensureApiKey();
         const res = await fetch(`${BASE_URL}/health`, {
           headers: authHeaders(),
         });
