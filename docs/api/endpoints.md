@@ -718,6 +718,12 @@ curl -s 'http://127.0.0.1:8090/v1/resorts/blue-mountain-pa/observations?kind=gro
 
 **Path parameters**: `id`, the job id (UUID) returned when the job was created.
 
+**Query parameters**
+
+| Name          | Description                                                                                                                                                                                                                                                                                                       |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `waitSeconds` | Optional number from 0 to 60. Holds the answer until the job is no longer `queued` or `running`, or until this many seconds have passed, whichever comes first, then answers with the job as it is. For callers that can't sleep between polls, such as a Boxel automation script. Absent or `0` answers at once. |
+
 **Response** `200`
 
 ```json
@@ -754,7 +760,7 @@ curl -s 'http://127.0.0.1:8090/v1/resorts/blue-mountain-pa/observations?kind=gro
 | `startedAt`  | string \| null | When a worker first started it.                                                                                   |
 | `finishedAt` | string \| null | When it reached `complete`, `blocked` or `failed`.                                                                |
 
-**Errors**: `404 not_found` if the id is not a UUID or no such job exists.
+**Errors**: `404 not_found` if the id is not a UUID or no such job exists; `400 bad_request` if `waitSeconds` is not a number from 0 to 60.
 
 ## `GET /v1/results/:id`
 
