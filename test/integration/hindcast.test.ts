@@ -6,7 +6,7 @@ import {
   expectComplete,
   requireStack,
   RUN_NONCE,
-  waitForJob,
+  type JobView,
 } from '../helpers/api.ts';
 
 before(() => requireStack());
@@ -255,9 +255,18 @@ test('refresh of a season that was never initialized is blocked', async () => {
       },
     },
   );
-  const job = await waitForJob(body.jobId);
+  // One long poll, as a caller with no timer waits: the answer comes once
+  // the job has left `queued` and `running`.
+  const { status, body: job } = await api<JobView>(
+    `/v1/jobs/${body.jobId}?waitSeconds=60`,
+  );
+  assert.equal(status, 200);
   assert.equal(job.status, 'blocked');
   assert.equal(job.error?.reason, 'not_initialized');
+  assert.equal(
+    (await api(`/v1/jobs/${body.jobId}?waitSeconds=61`)).status,
+    400,
+  );
 });
 
 test('requests are validated', async () => {

@@ -35,6 +35,8 @@ async function waitForJob(jobId: string): Promise<Job> {
 }
 ```
 
+A caller that can't sleep between polls can ask the service to wait instead: `GET /v1/jobs/:id?waitSeconds=60` answers as soon as the job finishes, or after 60 seconds with the job still `queued` or `running`, so ask again. See [`GET /v1/jobs/:id`](endpoints.md#get-v1jobsid).
+
 Typical durations on a developer machine:
 
 - **Initialize**: tens of seconds to several minutes, depending on spin-up length and number of points.

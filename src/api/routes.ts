@@ -76,6 +76,9 @@ function resortView(r: Resort) {
   };
 }
 
+export const MAX_JOB_WAIT_SECONDS = 60;
+const JOB_WAIT_POLL_MS = 500;
+
 function jobView(job: Job) {
   return {
     id: job.id,
@@ -452,10 +455,34 @@ export async function registerRoutes(app: FastifyInstance, deps: ApiDeps) {
     return { resort: resort.id, observations: rows.map(observationView) };
   });
 
+  // `waitSeconds` (0 to 60) holds the answer until the job leaves `queued`
+  // and `running` or that long has passed, for callers that can't sleep
+  // between polls (a Boxel automation script has no timer).
   app.get<{ Params: { id: string } }>('/v1/jobs/:id', async (req, reply) => {
-    const job = z.string().uuid().safeParse(req.params.id).success
-      ? await getJob(req.params.id)
-      : undefined;
+    const query = z
+      .object({
+        waitSeconds: z.coerce
+          .number()
+          .min(0)
+          .max(MAX_JOB_WAIT_SECONDS)
+          .optional(),
+      })
+      .safeParse(req.query);
+    if (!query.success)
+      return problem(reply, 400, 'bad_request', z.prettifyError(query.error));
+    if (!z.string().uuid().safeParse(req.params.id).success)
+      return problem(reply, 404, 'not_found', `no job ${req.params.id}`);
+    const until = Date.now() + (query.data.waitSeconds ?? 0) * 1000;
+    let job = await getJob(req.params.id);
+    while (
+      job &&
+      (job.status === 'queued' || job.status === 'running') &&
+      Date.now() < until &&
+      !req.raw.destroyed
+    ) {
+      await new Promise((r) => setTimeout(r, JOB_WAIT_POLL_MS));
+      job = await getJob(req.params.id);
+    }
     if (!job)
       return problem(reply, 404, 'not_found', `no job ${req.params.id}`);
     return jobView(job);
