@@ -105,6 +105,18 @@ export async function runPoint(
       blocking,
     );
   }
+  // A long window can end past the newest forecast run (ECMWF's runs reach
+  // 15 days but can be published late). Required weather that stops before
+  // the window ends is never bridged: SNOWPACK would stop early. Block it, and
+  // name the last complete hour so the caller can shorten the window.
+  const lastComplete = lastCompleteHour(forcing);
+  if (forcing.length && lastComplete !== forcing.at(-1)!.time) {
+    throw new BlockedError(
+      'weather_coverage',
+      `weather for ${resort.id}/${point.id} ends at ${lastComplete ?? from.toISOString()}, before the window's end ${to.toISOString()}; shorten horizonHours`,
+      gaps.filter((g) => REQUIRED.includes(g.variable as keyof HourlyWeather)),
+    );
+  }
 
   const station = stationId(point);
   await writeFile(
@@ -175,6 +187,15 @@ export async function runPoint(
     files,
     durationMs: run.durationMs,
   };
+}
+
+// The last hour that has every required variable, or null when none does.
+export function lastCompleteHour(hours: HourlyWeather[]): string | null {
+  for (let i = hours.length - 1; i >= 0; i--) {
+    const h = hours[i]!;
+    if (REQUIRED.every((v) => h[v] !== null)) return h.time;
+  }
+  return null;
 }
 
 export function findGaps(hours: HourlyWeather[]): Gap[] {

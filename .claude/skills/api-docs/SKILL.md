@@ -21,7 +21,7 @@ description: Keeping the client-facing API documentation in docs/api/ accurate â
 
 ## Changes that need a docs update
 
-- A route added, removed or changed, including query parameters, defaults (`horizonHours`, the weather window) and limits (`MAX_WEATHER_WINDOW_HOURS`, `max(168)`).
+- A route added, removed or changed, including query parameters, defaults (`horizonHours`, the weather window) and limits (`MAX_WEATHER_WINDOW_HOURS`, `MAX_HORIZON_HOURS` (336)).
 - A field added to the contract, or any change to a field's meaning. Every field in `src/contract/v1.ts` has a row in `result-document.md` or `endpoints.md` with its unit. Renames, removals and unit changes also need a v2 (see `AGENTS.md`), and the versioning section of `overview.md` should then explain both versions.
 - A new `BlockedError` reason or failed reason. Add it to the tables in `jobs.md`, with its cause and what the client should do.
 - A new `problem(reply, status, 'code', â€¦)` code, or a changed status. Update `errors.md` and the endpoint's error table.

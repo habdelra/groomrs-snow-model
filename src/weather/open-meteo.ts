@@ -66,8 +66,9 @@ interface OpenMeteoResponse {
   hourly: Record<string, Array<number | string | null>> & { time: string[] };
 }
 
-// How far ahead the forecast is requested; ECMWF IFS reaches 15 days.
-const FORECAST_REACH_DAYS = 14;
+// How far ahead the forecast is requested; ECMWF IFS reaches 15 days, but the
+// newest run can lag by up to a day. MAX_HORIZON_HOURS in the contract matches.
+export const FORECAST_REACH_DAYS = 14;
 // Days after which a past month is treated as final.
 const ARCHIVE_AFTER_DAYS = 3;
 

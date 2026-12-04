@@ -22,7 +22,7 @@ Validation messages for request bodies name the offending field:
 ```json
 {
   "error": "bad_request",
-  "message": "✖ Too big: expected number to be <=168\n  → at horizonHours"
+  "message": "✖ Too big: expected number to be <=336\n  → at horizonHours"
 }
 ```
 
