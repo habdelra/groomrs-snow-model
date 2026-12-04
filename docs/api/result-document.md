@@ -489,7 +489,7 @@ A resort with no snowmaking or base-depth observations therefore never gets pred
 | `missingHours` | integer | Hours with no value.                            |
 | `totalHours`   | integer | Hours in the window.                            |
 
-`dataGaps` covers the forecast window only. Small gaps are tolerated: SNOWPACK's MeteoIO fills them. If more than 10% of hours are missing for air temperature, humidity, wind speed, shortwave radiation or precipitation, the job is `blocked` with `weather_coverage` instead of producing a result. That check also applies to the advance from the checkpoint, so a refresh can be blocked by a gap that would never show up in `dataGaps`.
+`dataGaps` covers the forecast window only. Small gaps are tolerated: SNOWPACK's MeteoIO fills them. If more than 10% of hours are missing for air temperature, humidity, wind speed, shortwave radiation or precipitation, or any of them stops before the window ends, the job is `blocked` with `weather_coverage` instead of producing a result. That check also applies to the advance from the checkpoint, so a refresh can be blocked by a gap that would never show up in `dataGaps`.
 
 [icssg]: https://cryosphericsciences.org/publications/snow-classification/ 'Fierz et al. (2009), The International Classification for Seasonal Snow on the Ground, UNESCO-IHP'
 [sp-io]: https://snowpack.slf.ch/doc-release/html/snowpackio.html 'SNOWPACK data formats'

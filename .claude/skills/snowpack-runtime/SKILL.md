@@ -138,5 +138,5 @@ Natural runs use the template as it is. A managed run gets extra ini lines from 
 ## Performance (measured)
 
 - About 2–3 s per point for a 3.5-month spin-up, and 8–16 s for 6 months at El Colorado.
-- About 0.1–2 s for a 72–168 h forecast with 3-hourly profiles.
+- About 0.1–2 s for a 72–168 h forecast with 3-hourly profiles; a 336 h, three-point refresh took about 14 s end to end (Dec 2026).
 - A 7-day, 3-point result with full profiles is about 7 MB of JSON. `?profileDepthCm=` trims it.
