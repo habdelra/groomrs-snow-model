@@ -17,10 +17,15 @@ export const InitializeRequest = z.object({
 });
 export type InitializeRequest = z.infer<typeof InitializeRequest>;
 
+// The longest refresh window: the weather forecast's reach, 14 days from the
+// start of the current UTC day (FORECAST_REACH_DAYS in weather/open-meteo.ts).
+// asOf is never in the future, so a window this long never ends past it.
+export const MAX_HORIZON_HOURS = 14 * 24;
+
 export const RefreshRequest = z.object({
   idempotencyKey: z.string().min(1).max(200),
   asOf: isoTime.optional(),
-  horizonHours: z.number().int().min(1).max(168).default(168),
+  horizonHours: z.number().int().min(1).max(MAX_HORIZON_HOURS).default(168),
   // 'managed' applies stored grooming, snowmaking and base-depth observations.
   // Left out, it is 'managed' when the resort has observations for the season
   // and 'natural' otherwise.

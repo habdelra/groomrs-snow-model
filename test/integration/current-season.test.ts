@@ -57,7 +57,8 @@ test(
         method: 'POST',
         body: {
           idempotencyKey: `it-${RUN_NONCE}-cur-refresh`,
-          horizonHours: 72,
+          // The longest window: today's UTC day plus 14 days of forecast.
+          horizonHours: 336,
           scenario: 'natural',
         },
       },
@@ -82,7 +83,7 @@ test(
       ['base', 'mid', 'summit'],
     );
     for (const p of doc.points) {
-      assert.equal(p.met.length, 73);
+      assert.equal(p.met.length, 337);
       assert.ok(p.forcing.every((h) => h.airTempC !== null));
       assert.ok(p.met.every((h) => h.snowDepthCm !== null));
       assert.ok(p.profiles.length > 0);

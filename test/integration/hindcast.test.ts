@@ -280,7 +280,7 @@ test('requests are validated', async () => {
         asOf: '2026-08-01T00:00:00Z',
       },
     ],
-    ['/v1/resorts/vail-co/refresh', { idempotencyKey: 'x', horizonHours: 500 }],
+    ['/v1/resorts/vail-co/refresh', { idempotencyKey: 'x', horizonHours: 337 }],
     [
       '/v1/resorts/vail-co/refresh',
       { idempotencyKey: 'x', asOf: '2999-01-01T00:00:00Z' },
