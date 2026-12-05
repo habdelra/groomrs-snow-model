@@ -73,8 +73,19 @@ interface ResultDoc {
       layers: Array<{ grainTypePrimary: string | null; densityKgM3: number }>;
     }>;
     files: { runId: string; names: string[]; runs: RunFiles[] };
-    managed?: ManagedPoint;
+    column: Column;
+    managed?: ManagedPoint & { column: Column };
   }>;
+}
+
+interface Column {
+  state: 'present' | 'melted_out' | 'not_modelled';
+  thresholdCm: number;
+  snowDepthCm: number | null;
+  maxSnowDepthCm: number | null;
+  meltedOutAt: string | null;
+  reason: string | null;
+  message: string | null;
 }
 
 // The last timestamp in a SMET file's data section.
@@ -403,6 +414,16 @@ describe('observations and the managed snowpack', () => {
           p.state.snowDepthCm > m.naturalSnowDepthCm + 5,
           `${p.id}: the managed pack is deeper than the natural one`,
         );
+        // Each column is reported on its own: the natural one beside the
+        // point, the managed one in `managed`, which is the deeper.
+        assert.equal(m.column.state, 'present');
+        assert.equal(m.column.thresholdCm, 5);
+        assert.equal(m.column.snowDepthCm, p.met[0]!.snowDepthCm);
+        assert.ok(
+          m.column.maxSnowDepthCm! >= p.column.maxSnowDepthCm!,
+          `${p.id}: machine snow keeps the managed column at least as deep`,
+        );
+        assert.ok(['present', 'melted_out'].includes(p.column.state));
         // SNOWPACK's machine-snow layers come back as their own class.
         assert.ok(
           p.profiles.some((prof) =>
@@ -474,9 +495,12 @@ describe('observations and the managed snowpack', () => {
     async () => {
       const { doc, runs } = await refresh('again');
       assert.deepEqual(runs.map((r) => `${r.point_id}:${r.kind}`).sort(), [
-        // The forecast's first day runs on its own, then the rest.
+        // The managed forecast's first day runs on its own, then the rest;
+        // the natural forecast behind each point's natural column is one run.
         'base:forecast',
         'base:forecast',
+        'base:forecast',
+        'summit:forecast',
         'summit:forecast',
         'summit:forecast',
       ]);

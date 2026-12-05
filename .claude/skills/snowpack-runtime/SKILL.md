@@ -68,6 +68,23 @@ On that case, `MO_MICHLMAYR`, `NEUTRAL` (used in SLF's operational example) and 
 
 To debug any failing run, copy its run directory, sed the paths in `io.ini` to the copy, vary one key, and rerun SNOWPACK in the image. Runs are fully reproducible from their directory.
 
+## Melted-out columns and failed computations (src/snowpack/column.ts, runPointResilient)
+
+`MO_MICHLMAYR` made the divergence rarer, not impossible. El Colorado's base once diverged in CI while a 5 cm pack melted to 1.4 cm, two months after closing, and completed locally on the same weather: such a run sits on a numerical edge. So no job fails because of it:
+
+- **What a failure looks like (measured, 3.7.0).** Exit code 1. stdout has `[E] [<model time>] [Snowpack.cc:998] Temperature out of bound at beginning of iteration!` then `[Snowpack.cc:2170] Snowpack computation not completed`. The output `.smet` is written up to the failing step, and its last row is already garbage (surface −87 °C, depth jumping). No output `.sno`. `runSnowpack` turns this into `SnowpackComputationError` (`computationFailure()` reads the first timed `[E]` line); `runPoint` wraps it in `ModelDivergedError` carrying the partial output and the full forcing.
+- **`runPointResilient`** runs every spin-up, advance, managed day and forecast, and recovers in this order (at most 5 recoveries per run):
+  1. Under `COLUMN_THRESHOLD_CM` (5 cm) at the last output hour before the failing step's hour: restart from `bareGroundSno` at that hour and join the hours. Measured on the Holtslag reproducer: restarting at 20:00 from bare ground with the same diverging settings completed through 1 Feb with 31 cm at the summit.
+  2. Deeper: repeat the same span from the same state with `ATMOSPHERIC_STABILITY = NEUTRAL` (`renderIni`'s `stability`, set per run in code, never in the template, so `configVersion` is unchanged). `NEUTRAL` completed on the reproducer where Holtslag diverged.
+  3. Still failing: a run that saves state (`onDeepFailure: 'bare_ground'`) restarts from bare ground at that hour anyway. Without this a lineage is stuck: runs are reproducible, so every later refresh would re-run the same hours from the same checkpoint and fail the same way. A forecast (`'throw'`) throws, and the refresh reports the point `column.state: 'not_modelled'` with its forcing and empty `met`/`profiles`.
+
+  Every failed run is recorded in `model_runs`; restarts and fallbacks go to `provenance.bareGroundRestarts` / `stabilityFallbacks`. A thrown `ModelDivergedError` carries what was tried (`startedAt`, `restarts`, `fallbacks`, `failedRuns`).
+
+- **Melt-through at a saved state.** `#saveCheckpoint` saves a run as bare ground when `meltedThrough()`: it reached ≥ 5 cm, ends below it (above 0), **and** lost ≥ 25 % of its SWE since the last hour at or above 5 cm (`MELT_SWE_LOSS_FRACTION`). Depth alone is wrong: settling and grooming shrink fresh or machine snow below 5 cm at the same SWE, and dropping that would erase every small early-season storm overnight, and the managed chain's machine snow. Snow that never reached 5 cm is kept. `MANAGED_RULES_VERSION` is `managed/2` for this.
+- **`state_checkpoints.melted_out_at`** carries when the depth last fell below 5 cm, from state to state while it stays below (null while present, never present, or saved before the column existed). It is `column.meltedOutAt` when the window has no column.
+- `test/fixtures/diverged` is the real Holtslag failure. `test/helpers/fake-snowpack.ts` replays it, and in plan mode fakes whole jobs (`test/integration/model-recovery.test.ts`).
+- A managed refresh also runs a natural forecast per point, for `points[].column` (the natural column). It is recorded in `model_runs` but not listed in `files.runs`.
+
 ## Outputs → contract (src/snowpack/parse.ts)
 
 Adding or changing a `met` or layer field changes the contract clients read. Document it in `docs/api/result-document.md`, with its unit, a plain-language meaning and a source link. The same applies to changes in how refresh picks and advances checkpoints (`jobs.md`, `endpoints.md`) and to the `weather_coverage` rules in `point-run.ts` (`jobs.md`, `result-document.md`). See the `api-docs` skill.

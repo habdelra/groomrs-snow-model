@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Config } from '../config.ts';
 import { BlockedError } from '../errors.ts';
@@ -11,9 +11,14 @@ import type {
   WeatherSeries,
 } from '../weather/open-meteo.ts';
 import { stationId, toSmet } from '../weather/smet.ts';
-import { renderIni } from './config.ts';
+import {
+  COLUMN_THRESHOLD_CM,
+  divergenceRestart,
+  type ColumnReason,
+} from './column.ts';
+import { bareGroundSno, renderIni } from './config.ts';
 import { parseMet, parsePro, type MetHour, type Profile } from './parse.ts';
-import { runSnowpack } from './runner.ts';
+import { runSnowpack, SnowpackComputationError } from './runner.ts';
 
 export type RunKind = 'spinup' | 'advance' | 'forecast';
 
@@ -48,6 +53,49 @@ export interface PointRunResult {
   durationMs: number;
 }
 
+// A run whose SNOWPACK computation failed. `partial` holds what it produced
+// before stopping: the full forcing, and the modelled hours up to the failure.
+export class ModelDivergedError extends Error {
+  readonly failedAt: Date | null;
+  readonly line: string;
+  readonly partial: PointRunResult;
+  // Set by runPointResilient when it gives up: where the failing run
+  // started, and what it tried before, so the caller can record all of it.
+  startedAt: Date | null = null;
+  restarts: BareGroundRestart[] = [];
+  fallbacks: StabilityFallback[] = [];
+  failedRuns: Array<{ run: PointRunResult; from: Date; to: Date }> = [];
+  constructor(cause: SnowpackComputationError, partial: PointRunResult) {
+    super(cause.message, { cause });
+    this.name = 'ModelDivergedError';
+    this.failedAt = cause.failedAt;
+    this.line = cause.line;
+    this.partial = partial;
+  }
+}
+
+// A run repeated with ATMOSPHERIC_STABILITY = NEUTRAL after it failed on a
+// column too deep to drop.
+export interface StabilityFallback {
+  from: string;
+  to: string;
+  stability: 'NEUTRAL';
+  // SNOWPACK's error line from the failed attempt.
+  message: string;
+}
+
+// A snow column dropped to bare ground: a saved state that had melted through
+// the column threshold, or a run restarted after SNOWPACK failed on a thin
+// snowpack.
+export interface BareGroundRestart {
+  at: string;
+  // The depth that was dropped.
+  snowDepthCm: number;
+  reason: ColumnReason;
+  // SNOWPACK's error line, for a run that failed.
+  message: string | null;
+}
+
 export interface PointRunDeps {
   config: Config;
   openMeteo: OpenMeteoClient;
@@ -65,6 +113,8 @@ export async function runPoint(
     to: Date;
     initialSno: string;
     profileIntervalHours: number | null;
+    // Overrides the template's ATMOSPHERIC_STABILITY for this run only.
+    stability?: 'NEUTRAL';
     // Grooming and machine snow for this run; left out for natural snow.
     managed?: {
       groomingHourUtc: number | null;
@@ -142,6 +192,7 @@ export async function runPoint(
       inputDir,
       outputDir,
       profileIntervalHours: opts.profileIntervalHours,
+      ...(opts.stability ? { stability: opts.stability } : {}),
       ...(opts.managed
         ? {
             managed: {
@@ -158,23 +209,45 @@ export async function runPoint(
   );
 
   const outputSmetPath = join(outputDir, `${station}_run.smet`);
-  const run = await runSnowpack({
-    bin: deps.config.snowpackBin,
-    runDir,
-    iniPath,
-    end: to,
-    timeoutMs: deps.config.snowpackTimeoutMs,
-    outputSmetPath,
-  });
+  const outputs = async () => {
+    const met = (await exists(outputSmetPath))
+      ? parseMet(await readFile(outputSmetPath, 'utf8')).filter(
+          (h) => h.time >= from.toISOString() && h.time <= to.toISOString(),
+        )
+      : [];
+    const proPath = join(outputDir, `${station}_run.pro`);
+    const profiles =
+      opts.profileIntervalHours === null || !(await exists(proPath))
+        ? []
+        : parsePro(await readFile(proPath, 'utf8'));
+    return { met, profiles, files: (await readdir(outputDir)).sort() };
+  };
+  let run: Awaited<ReturnType<typeof runSnowpack>>;
+  const started = Date.now();
+  try {
+    run = await runSnowpack({
+      bin: deps.config.snowpackBin,
+      runDir,
+      iniPath,
+      end: to,
+      timeoutMs: deps.config.snowpackTimeoutMs,
+      outputSmetPath,
+    });
+  } catch (err) {
+    if (!(err instanceof SnowpackComputationError)) throw err;
+    throw new ModelDivergedError(err, {
+      runId,
+      runDir,
+      weather,
+      forcing,
+      gaps,
+      ...(await outputs()),
+      outputSnoPath: join(outputDir, `${station}_run.sno`),
+      durationMs: Date.now() - started,
+    });
+  }
 
-  const met = parseMet(await readFile(outputSmetPath, 'utf8')).filter(
-    (h) => h.time >= from.toISOString() && h.time <= to.toISOString(),
-  );
-  const profiles =
-    opts.profileIntervalHours === null
-      ? []
-      : parsePro(await readFile(join(outputDir, `${station}_run.pro`), 'utf8'));
-  const files = (await readdir(outputDir)).sort();
+  const { met, profiles, files } = await outputs();
   return {
     runId,
     runDir,
@@ -186,6 +259,160 @@ export async function runPoint(
     outputSnoPath: join(outputDir, `${station}_run.sno`),
     files,
     durationMs: run.durationMs,
+  };
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface ResilientRun extends PointRunResult {
+  // When the final run started (later than `from` after a restart).
+  startedAt: Date;
+  restarts: BareGroundRestart[];
+  fallbacks: StabilityFallback[];
+  // Runs that stopped on a failed computation, each with the span it covered.
+  failedRuns: Array<{ run: PointRunResult; from: Date; to: Date }>;
+}
+
+// Recoveries allowed within one run, of all kinds together.
+const MAX_RECOVERIES = 5;
+
+// runPoint, made to finish when SNOWPACK's computation fails ("Temperature
+// out of bound"), which it can on a melting centimetre or two of snow:
+//
+// 1. With less than thresholdCm of snow at the last hour before the failure,
+//    that snow is dropped and the run restarts from bare ground there. A
+//    column that thin carries nothing a rider could use.
+// 2. On a deeper column, the same span is run again with
+//    ATMOSPHERIC_STABILITY = NEUTRAL (SLF's operational setting), which
+//    completes where the default diverges.
+// 3. If that fails too: a run that saves state (`onDeepFailure:
+//    'bare_ground'`) restarts from bare ground at the failure even so, so the
+//    season's state always moves on and a later refresh is never stuck on the
+//    same failing hours. A forecast (`'throw'`) throws ModelDivergedError, and
+//    the refresh reports the point as not modelled.
+//
+// Every restart, fallback and failed run is returned (or attached to the
+// thrown error) so the caller can record them.
+export async function runPointResilient(
+  deps: PointRunDeps,
+  opts: Parameters<typeof runPoint>[1] & {
+    startDepthCm: number;
+    onDeepFailure: 'bare_ground' | 'throw';
+  },
+  thresholdCm = COLUMN_THRESHOLD_CM,
+): Promise<ResilientRun> {
+  const restarts: BareGroundRestart[] = [];
+  const fallbacks: StabilityFallback[] = [];
+  const failedRuns: ResilientRun['failedRuns'] = [];
+  const pieces: PointRunResult[] = [];
+  let from = opts.from;
+  let initialSno = opts.initialSno;
+  let startDepthCm = opts.startDepthCm;
+  let stability: 'NEUTRAL' | undefined = opts.stability;
+  for (;;) {
+    try {
+      const run = await runPoint(deps, {
+        ...opts,
+        from,
+        initialSno,
+        ...(stability ? { stability } : {}),
+      });
+      const joined = pieces.reduceRight((acc, p) => joinRuns(p, acc), run);
+      return {
+        ...joined,
+        runId: run.runId,
+        runDir: run.runDir,
+        files: run.files,
+        outputSnoPath: run.outputSnoPath,
+        startedAt: from,
+        restarts,
+        fallbacks,
+        failedRuns,
+      };
+    } catch (err) {
+      if (!(err instanceof ModelDivergedError)) throw err;
+      const giveUp = () => {
+        err.startedAt = from;
+        err.restarts = restarts;
+        err.fallbacks = fallbacks;
+        err.failedRuns = failedRuns;
+        return err;
+      };
+      if (restarts.length + fallbacks.length >= MAX_RECOVERIES) throw giveUp();
+      const r = divergenceRestart(
+        err.failedAt,
+        err.partial.met,
+        from,
+        startDepthCm,
+      );
+      const thin = r.snowDepthCm < thresholdCm;
+      if (!thin && stability !== 'NEUTRAL') {
+        // Same span, same start, more robust stability.
+        failedRuns.push({
+          run: err.partial,
+          from,
+          to: err.failedAt ?? opts.to,
+        });
+        fallbacks.push({
+          from: from.toISOString(),
+          to: opts.to.toISOString(),
+          stability: 'NEUTRAL',
+          message: err.line,
+        });
+        stability = 'NEUTRAL';
+        continue;
+      }
+      if (!thin && opts.onDeepFailure === 'throw') throw giveUp();
+      const before = <T extends { time: string }>(rows: T[]) =>
+        rows.filter((x) => x.time < r.at.toISOString());
+      pieces.push({
+        ...err.partial,
+        forcing: before(err.partial.forcing),
+        met: before(err.partial.met),
+        profiles: before(err.partial.profiles),
+      });
+      failedRuns.push({ run: err.partial, from, to: r.at });
+      restarts.push({
+        at: r.at.toISOString(),
+        snowDepthCm: r.snowDepthCm,
+        reason: 'model_diverged',
+        message: err.line,
+      });
+      from = r.at;
+      initialSno = bareGroundSno(opts.resort, opts.point, r.at);
+      startDepthCm = 0;
+    }
+  }
+}
+
+// Two back-to-back runs of one point as one: the second starts at the hour
+// the first ended on (or later), so an hour is never kept twice.
+export function joinRuns(a: PointRunResult, b: PointRunResult): PointRunResult {
+  const after = <T extends { time: string }>(rows: T[], last?: T): T[] =>
+    last ? rows.filter((r) => r.time > last.time) : rows;
+  const forcing = [...a.forcing, ...after(b.forcing, a.forcing.at(-1))];
+  return {
+    ...a,
+    forcing,
+    met: [...a.met, ...after(b.met, a.met.at(-1))],
+    profiles: [...a.profiles, ...after(b.profiles, a.profiles.at(-1))],
+    gaps: findGaps(forcing),
+    weather: {
+      ...a.weather,
+      retrievedAt:
+        a.weather.retrievedAt < b.weather.retrievedAt
+          ? a.weather.retrievedAt
+          : b.weather.retrievedAt,
+    },
+    outputSnoPath: b.outputSnoPath,
+    durationMs: a.durationMs + b.durationMs,
   };
 }
 

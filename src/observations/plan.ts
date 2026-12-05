@@ -10,7 +10,9 @@ import type { StoredObservation } from './store.ts';
 
 // Changes whenever a rule below changes what a given set of observations
 // produces, so states built under older rules are not reused.
-export const MANAGED_RULES_VERSION = 'managed/1';
+// managed/2: a day that melts the column through COLUMN_THRESHOLD_CM is saved
+// as bare ground, and a day that fails on thin snow restarts from bare ground.
+export const MANAGED_RULES_VERSION = 'managed/2';
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;

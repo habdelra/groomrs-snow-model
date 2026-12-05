@@ -20,6 +20,7 @@ interface ResultDoc {
     weatherModel: string;
     weatherKind: string;
     snowpackVersion: string;
+    bareGroundRestarts: unknown[];
   };
   points: Array<{
     id: string;
@@ -42,6 +43,15 @@ interface ResultDoc {
       runId: string;
       names: string[];
       runs: Array<{ runId: string; from: string; to: string }>;
+    };
+    column: {
+      state: string;
+      thresholdCm: number;
+      snowDepthCm: number | null;
+      maxSnowDepthCm: number | null;
+      meltedOutAt: string | null;
+      reason: string | null;
+      message: string | null;
     };
   }>;
   dataGaps: unknown[];
@@ -189,6 +199,16 @@ for (const { resortId, points } of CASES) {
           summit.state.snowDepthCm > 0,
           'the summit has snow in early February',
         );
+        assert.deepEqual(summit.column, {
+          state: 'present',
+          thresholdCm: 5,
+          snowDepthCm: summit.met[0]!.snowDepthCm,
+          maxSnowDepthCm: Math.max(...summit.met.map((h) => h.snowDepthCm!)),
+          meltedOutAt: null,
+          reason: null,
+          message: null,
+        });
+        assert.deepEqual(doc.provenance.bareGroundRestarts, []);
         assert.ok(summit.profiles[0]!.layers.length > 0);
         assert.ok(summit.met.every((h) => h.surfaceTempC! <= 0.001));
 

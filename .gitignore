@@ -4,3 +4,6 @@ node_modules/
 *.log
 .DS_Store
 .env
+
+# SNOWPACK log captured from a real divergence, replayed by test/helpers/fake-snowpack.ts
+!test/fixtures/diverged/*.log
