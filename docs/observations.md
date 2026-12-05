@@ -91,7 +91,7 @@ Limits:
 With `snowmakingForecast: "predicted"` on a managed refresh, the forecast carries machine snow the resort is expected to make. It is a guess from the resort's own recent record, not an observation:
 
 1. Over the 14 days before the forecast, count the hours cold enough to make snow (wet-bulb at or below −2.5 °C) and the hours the managed chain holds machine snow. Those hours came from observations: guns seen, or a base-depth reading the natural snowpack could not explain.
-2. Their ratio is the share of cold hours the resort used, capped at 0.6.
+2. Their ratio is the share of cold hours the resort used, capped at 0.6. With a `snowmakingSeason`, only in-season cold hours count.
 3. On each night of the forecast, from 18:00 to the 04:00 grooming pass resort time, that share of the night's cold hours gets machine snow, coldest hours first. The night ends at the grooming pass so the cats work the machine snow in. Hours the forecast has rain or snow in, and the 12 hours after them, are left out: the guns are a guess and the storm is forecast, so a storm's snow stays on top. Daytime hours are never used, so assumed machine snow never lands in lift hours.
 4. The count is scaled down by what a recent machine-snow hour actually left on the ground (managed depth less natural depth, over the recent hours) against the 3 cm a cold hour makes. The past hours were fitted to the resort's reported depth and many were barely cold enough; the coldest hours ahead make several times more. Unscaled, Blue Mountain's summit grew from 50 cm to 117 cm in a week against a resort report of 66 cm.
 
@@ -137,7 +137,7 @@ The HTTP reference is in [`docs/api/`](api/): request and response fields, statu
 | [`POST /v1/resorts/:id/observations`](api/endpoints.md#post-v1resortsidobservations)            | Stores a batch, with a `through` time. Each record comes back `accepted`, `amended` or `unchanged`. `201` new, `200` retry, `409` key reused. |
 | [`GET /v1/resorts/:id/observations/latest`](api/endpoints.md#get-v1resortsidobservationslatest) | The newest record per kind, the latest `through` and `lastChangedAt`, so Boxel sends only what is new.                                        |
 | [`GET /v1/resorts/:id/observations`](api/endpoints.md#get-v1resortsidobservations)              | Lists what is stored; `revisions=all` includes superseded revisions.                                                                          |
-| [`POST /v1/resorts/:id/refresh`](api/endpoints.md#post-v1resortsidrefresh)                      | Gains `scenario`, `groomingDefault` and `snowmakingForecast`.                                                                                 |
+| [`POST /v1/resorts/:id/refresh`](api/endpoints.md#post-v1resortsidrefresh)                      | Gains `scenario`, `groomingDefault`, `snowmakingForecast` and `snowmakingSeason`.                                                             |
 | [Result document](api/result-document.md#managed)                                               | A managed result has `scenario: "managed"`, `provenance.observationsThrough` and `managedRulesVersion`, and a `managed` block per point.      |
 
 Metric only, like the rest of the contract: Boxel converts a resort's inches before sending. Boxel decides which status a record has. In particular, only a person or a camera that watched the whole night should send `not_groomed`; a camera that saw nothing sends `unknown`.

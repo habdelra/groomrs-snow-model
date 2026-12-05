@@ -12,9 +12,8 @@ import {
   chooseHoursToRemove,
   dayIso,
   groomingForDay,
+  baseDepthWeatherError,
   inSnowmakingSeason,
-  precipitationBefore,
-  STORM_PRECIPITATION_MM,
   type SnowmakingSeason,
   observedTechHours,
   sightedHours,
@@ -295,17 +294,14 @@ export async function advanceManaged(
 
     const before = await stateAt(dayCount, tech);
     // A gap above the model reads as machine snow only when snowmaking is
-    // plausible: the resort makes snow, the reading falls in its season, and
-    // no storm the weather may have under-called came just before it.
-    const lastHour = new Date(compareAt.getTime() - 3_600_000).toISOString();
-    const noMachineSnow: WeatherErrorReason | null =
-      season === 'none'
-        ? 'no_snowmaking'
-        : !inSnowmakingSeason(lastHour, season, tz)
-          ? 'outside_snowmaking_season'
-          : precipitationBefore(weather, compareAt) >= STORM_PRECIPITATION_MM
-            ? 'after_storm'
-            : null;
+    // plausible on the reading's own day (see baseDepthWeatherError).
+    const noMachineSnow = baseDepthWeatherError({
+      readingAt: obs.validFrom,
+      compareAt,
+      season,
+      timeZone: tz,
+      weather,
+    });
     const basisHash = createHash('sha256')
       .update(`${before.hash}|${obs.id}|${JSON.stringify(season ?? null)}`)
       .digest('hex')

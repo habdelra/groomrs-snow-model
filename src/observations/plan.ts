@@ -103,6 +103,36 @@ export function inSnowmakingSeason(
   return from <= to ? md >= from && md <= to : md >= from || md <= to;
 }
 
+// Why a base-depth gap above the model can't be machine snow, or null when it
+// can: the resort makes no snow, the reading's own resort-local day is outside
+// its season, or a storm the weather may have under-called came just before
+// the comparison. A gap below the model is answered by taking machine snow
+// back whatever this says.
+export type WeatherErrorReason =
+  'no_snowmaking' | 'outside_snowmaking_season' | 'after_storm';
+export function baseDepthWeatherError(args: {
+  readingAt: Date;
+  compareAt: Date;
+  season: SnowmakingSeason | undefined;
+  timeZone: string;
+  weather: HourlyWeather[];
+}): WeatherErrorReason | null {
+  if (args.season === 'none') return 'no_snowmaking';
+  if (
+    !inSnowmakingSeason(
+      args.readingAt.toISOString(),
+      args.season,
+      args.timeZone,
+    )
+  )
+    return 'outside_snowmaking_season';
+  if (
+    precipitationBefore(args.weather, args.compareAt) >= STORM_PRECIPITATION_MM
+  )
+    return 'after_storm';
+  return null;
+}
+
 // Water (mm) that fell in the STORM_LOOKBACK_HOURS before an instant.
 export function precipitationBefore(
   weather: HourlyWeather[],
@@ -485,7 +515,11 @@ export function predictSnowmaking(opts: {
     const t = Date.parse(iso);
     return t >= from && t < opts.target.getTime();
   };
-  const recentColdHours = [...opts.pastCold.keys()].filter(recent).length;
+  // The share of cold hours used counts only in-season cold: before the
+  // season opens the resort was not trying to make snow.
+  const recentColdHours = [...opts.pastCold.keys()].filter(
+    (iso) => recent(iso) && inSnowmakingSeason(iso, opts.season, opts.timeZone),
+  ).length;
   const recentMachineSnowHours = [...opts.pastMachineSnow].filter(
     recent,
   ).length;

@@ -22,7 +22,15 @@ export type InitializeRequest = z.infer<typeof InitializeRequest>;
 // asOf is never in the future, so a window this long never ends past it.
 export const MAX_HORIZON_HOURS = 14 * 24;
 
-const monthDay = z.string().regex(/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/);
+// A day of the year, MM-DD. 29 February is allowed; it matches only in a leap year.
+const MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const monthDay = z
+  .string()
+  .regex(/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/)
+  .refine(
+    (md) => Number(md.slice(3)) <= MONTH_DAYS[Number(md.slice(0, 2)) - 1]!,
+    'not a day of the year',
+  );
 
 export const RefreshRequest = z.object({
   idempotencyKey: z.string().min(1).max(200),
@@ -219,9 +227,13 @@ export const ManagedPoint = z.object({
       // Reported minus modelled after the correction. Not forced in.
       residualCm: z.number().describe('cm'),
       // How the gap was read: machine snow added or taken back, a weather
-      // error left as it is, or within the tolerance.
-      readAs: z.enum(['within_tolerance', 'machine_snow', 'weather_error']),
-      // Why a gap was read as a weather error; null otherwise.
+      // error left as it is, or within the tolerance. Absent on results made
+      // before it was added.
+      readAs: z
+        .enum(['within_tolerance', 'machine_snow', 'weather_error'])
+        .optional(),
+      // Why a gap was read as a weather error; null otherwise. Absent on
+      // results made before it was added.
       readAsReason: z
         .enum([
           'no_snowmaking',
@@ -230,7 +242,8 @@ export const ManagedPoint = z.object({
           'no_cold_hours',
           'no_machine_snow_to_take_back',
         ])
-        .nullable(),
+        .nullable()
+        .optional(),
       note: z.string().nullable(),
     }),
   ),
