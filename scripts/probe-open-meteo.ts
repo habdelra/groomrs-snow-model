@@ -5,10 +5,25 @@
 //
 //   mise run probe:open-meteo                       # every resort, default candidates
 //   mise run probe:open-meteo -- vail-co --models ecmwf_ifs025,gfs_seamless
+//   mise run probe:open-meteo -- --config draft.yaml  # a draft not yet added
+//
+// A positional id is looked up in config/resorts, then in the resorts table
+// (resorts added through POST /v1/resorts). `--config` probes a draft config
+// file (YAML or JSON, validated like POST /v1/resorts) without it being in
+// config/resorts or the database. Don't copy a draft into config/resorts to
+// probe it: if it is still there after the POST, the service won't start.
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { parse as parseYaml } from 'yaml';
+import { closePool } from '../src/db.ts';
 import { ROOT } from '../src/paths.ts';
-import { ResortRegistry } from '../src/resorts/registry.ts';
+import {
+  resortFromConfig,
+  ResortRegistry,
+  type Resort,
+} from '../src/resorts/registry.ts';
+import { listStoredResorts } from '../src/resorts/store.ts';
 import { addDays, startOfUtcDay } from '../src/season.ts';
 import { readIniTemplate } from '../src/snowpack/config.ts';
 import { HOURLY_VARIABLES, normalize } from '../src/weather/open-meteo.ts';
@@ -17,19 +32,45 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     models: { type: 'string', default: 'ecmwf_ifs025,gfs_seamless,best_match' },
+    config: { type: 'string', multiple: true, default: [] },
   },
 });
 const baseUrl = (process.env.OPEN_METEO_URL ?? 'http://127.0.0.1:8080').replace(
   /\/$/,
   '',
 );
-const registry = ResortRegistry.load(
-  join(ROOT, 'config', 'resorts'),
-  readIniTemplate(),
-);
-const resorts = positionals.length
-  ? positionals.map((id) => registry.get(id) ?? fail(`unknown resort ${id}`))
-  : registry.all();
+const ini = readIniTemplate();
+const registry = ResortRegistry.load(join(ROOT, 'config', 'resorts'), ini);
+
+// Ids not among the seeds are looked up in the resorts table, read only when
+// needed so probing seeds and drafts needs no database.
+async function storedResorts(): Promise<Map<string, Resort>> {
+  try {
+    const rows = await listStoredResorts();
+    return new Map(rows.map((r) => [r.id, resortFromConfig(r.config, ini)]));
+  } catch (err) {
+    fail(`could not read the resorts table: ${(err as Error).message}`);
+  } finally {
+    await closePool();
+  }
+}
+
+const drafts = values.config.map((path) => {
+  try {
+    return resortFromConfig(parseYaml(readFileSync(path, 'utf8')), ini);
+  } catch (err) {
+    fail(`${path}: ${(err as Error).message}`);
+  }
+});
+const missing = positionals.filter((id) => !registry.get(id));
+const stored = missing.length ? await storedResorts() : new Map();
+const resorts: Resort[] = [
+  ...positionals.map(
+    (id) => registry.get(id) ?? stored.get(id) ?? fail(`unknown resort ${id}`),
+  ),
+  ...drafts,
+];
+if (!positionals.length && !drafts.length) resorts.push(...registry.all());
 const models = values.models.split(',');
 const today = startOfUtcDay(new Date());
 

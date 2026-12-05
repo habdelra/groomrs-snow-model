@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Probe Open-Meteo coverage (variables, history reach, forecast reach) for every resort point"
+#MISE description="Probe Open-Meteo coverage (variables, history reach, forecast reach) for every resort point. Ids may be seeds or resorts added through the API; --config <file> probes a draft resort config (YAML or JSON) that is in neither"
 set -euo pipefail
 cd "$MISE_PROJECT_ROOT"
 exec node scripts/probe-open-meteo.ts "$@"
