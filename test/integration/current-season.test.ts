@@ -13,6 +13,7 @@ interface ResortView {
   id: string;
   hemisphere: 'north' | 'south';
   season: { typicalOpening: string; typicalClosing: string };
+  points: Array<{ id: string }>;
 }
 
 // The resort whose typical season contains today (MM-DD), so the test models a
@@ -78,9 +79,10 @@ test(
     }>(`/v1/results/${job.resultId}`);
     assert.equal(doc.season, season.replace('-', '/'));
     assert.notEqual(doc.provenance.weatherKind, 'archived');
+    // Every model point the resort has (a small hill has no mid point).
     assert.deepEqual(
       doc.points.map((p) => p.id),
-      ['base', 'mid', 'summit'],
+      resort.points.map((p) => p.id),
     );
     for (const p of doc.points) {
       assert.equal(p.met.length, 337);
