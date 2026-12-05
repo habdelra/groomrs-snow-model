@@ -23,10 +23,12 @@ test('the contract schema is published', async () => {
   const { status, body } = await api<{
     schemaVersion: string;
     resultDocument: object;
+    addResortRequest: object;
   }>('/v1/schema');
   assert.equal(status, 200);
   assert.equal(body.schemaVersion, 'groomrs-snow-model/v1');
   assert.ok(body.resultDocument);
+  assert.ok(body.addResortRequest);
 });
 
 test('a request without a live API key is refused', async () => {

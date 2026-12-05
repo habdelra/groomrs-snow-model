@@ -32,7 +32,7 @@ description: Keeping the client-facing API documentation in docs/api/ accurate �
 - What goes into `configVersion` (`src/resorts/registry.ts`).
 - The column rules in `src/snowpack/column.ts`: `COLUMN_THRESHOLD_CM` (5 cm, justified in `result-document.md#column`), what makes `present`/`melted_out`/`not_modelled`, how `meltedOutAt` is carried, when a column is dropped to bare ground (the SWE-loss rule, `MELT_SWE_LOSS_FRACTION`) and the recovery order in `runPointResilient` (`#bare-ground-restarts`, `stabilityFallbacks`). `column`, `managed.column`, `bareGroundRestarts` and `stabilityFallbacks` are optional in the schema because older stored results lack them. `points[].column` is always the natural column; `managed.column` the managed one. `jobs.md` says a refresh never fails because a column has gone.
 - A rule or constant in `src/observations/plan.ts` that the docs quote (the −2.5 °C wet-bulb limit, 14-day windows, the 5 cm tolerance, the 0.6 utilisation cap, 14 hours per day, predicted snowmaking's 18:00–04:00 night, the 12 dry hours it waits after precipitation, and the storm rule that reads a base-depth gap as weather error after 10 mm in 72 hours). Check `result-document.md`, `jobs.md` and `docs/observations.md` together: `docs/observations.md` once said −2 °C while the code used −2.5 °C.
-- Resort fields in `resortView`. A new resort YAML on its own doesn't need a docs change, since the docs only use Vail as an example.
+- Resort fields in `resortView`, and any change to `ResortConfigSchema` (`src/resorts/registry.ts`): it is also the `POST /v1/resorts` request body (the field table in `endpoints.md`) and `addResortRequest` in `/v1/schema`. A new resort YAML on its own doesn't need a docs change, since the docs only use Vail as an example.
 
 ## Keep the examples real
 
@@ -52,6 +52,8 @@ Check claims about edge cases the same way, by sending the request, before writi
 - Open-Meteo's precipitation and shortwave values cover the hour _before_ their timestamp.
 
 Snip long arrays in examples with `"…"` rather than inventing values. Keep the example ids consistent across documents (the Vail 2026-02-03 refresh: job `05557bb1-…`, result `69a02752-…`, lineage `9465f067-…`) so a reader can follow one run through. The managed examples follow Blue Mountain's 2026-02-20 refresh (key `docs/refresh/blue-mountain-pa/2026-02-20/managed`: job `3eb2ecd0-…`, result `42d0d4c8-…`, lineage `204e85cf-…`) and the observation batches `docs/blue-mountain-pa/obs/2026-02-21T12:00Z` and `…T15:00Z`.
+
+Resorts can't be deleted either: don't `POST /v1/resorts` a made-up resort to the shared stack for an example, since every client would then list it. Error and retry examples can use Vail's own config (`200`) or a changed copy (`409`), which store nothing; a `201` example comes from a scratch service (see `snow-model-testing`).
 
 Observations can't be deleted, so anything you `POST` for an example stays in the database and feeds every later managed refresh of that resort. Use `docs/` idempotency and observation keys, and prefer records that change no model input (`unknown` grooming, `not_observed` snowmaking, `not_reported` base depth) dated outside the integration tests' 1–5 February 2026 window. A refresh example that omits `scenario` can come out managed once the resort has observations (Vail and Blue Mountain do on a long-lived stack), so state it when the example needs one.
 

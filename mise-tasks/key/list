@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="List API keys: prefix, id, live or revoked, who it was issued to, last use. Never the keys themselves"
+#MISE description="List API keys: prefix, id, live or revoked, whether it can add resorts, who it was issued to, last use. Never the keys themselves"
 set -euo pipefail
 cd "$MISE_PROJECT_ROOT"
 exec node scripts/api-keys.ts list

@@ -31,7 +31,12 @@ import {
   reportedThrough,
   storeBatch,
 } from '../observations/store.ts';
-import type { Resort, ResortRegistry } from '../resorts/registry.ts';
+import {
+  ResortConfigSchema,
+  type Resort,
+  type ResortRegistry,
+} from '../resorts/registry.ts';
+import { dbResortStore, type ResortStore } from '../resorts/store.ts';
 import {
   addHours,
   isValidSeason,
@@ -46,6 +51,8 @@ export interface ApiDeps {
   openMeteo: OpenMeteoClient;
   snowpackVersion: string | null;
   onJobCreated: () => void;
+  // Where POST /v1/resorts stores a new resort; the database by default.
+  resortStore?: ResortStore;
 }
 
 const MAX_WEATHER_WINDOW_HOURS = 31 * 24;
@@ -105,6 +112,7 @@ function seasonFromPath(s: string): string {
 
 export async function registerRoutes(app: FastifyInstance, deps: ApiDeps) {
   const { registry, openMeteo } = deps;
+  const resortStore = deps.resortStore ?? dbResortStore;
 
   app.get('/health/live', async () => ({ ok: true }));
 
@@ -136,6 +144,59 @@ export async function registerRoutes(app: FastifyInstance, deps: ApiDeps) {
   app.get('/v1/resorts', async () => ({
     resorts: registry.all().map(resortView),
   }));
+
+  // Adds a resort from a config in the YAML schema, for keys with
+  // can_add_resorts. Never replaces one: the same id with an identical config
+  // is an idempotent retry (200), a different config a conflict (409). The
+  // new resort has no saved state; its season still needs initializing.
+  app.post('/v1/resorts', async (req, reply) => {
+    if (!req.caller?.canAddResorts)
+      return problem(
+        reply,
+        403,
+        'forbidden',
+        'this API key may not add resorts (it lacks the can_add_resorts permission)',
+      );
+    const parsed = ResortConfigSchema.safeParse(req.body ?? {});
+    if (!parsed.success)
+      return problem(reply, 400, 'bad_request', z.prettifyError(parsed.error));
+    const config = parsed.data;
+    const candidate = registry.build(config);
+    const location = `/v1/resorts/${config.id}`;
+
+    const answerExisting = (existing: Resort) =>
+      existing.configVersion === candidate.configVersion
+        ? reply
+            .code(200)
+            .header('location', location)
+            .send(resortView(existing))
+        : problem(
+            reply,
+            409,
+            'resort_exists',
+            `resort ${config.id} already exists with a different config; resorts are never replaced`,
+            { configVersion: existing.configVersion },
+          );
+
+    const known = registry.get(config.id);
+    if (known) return answerExisting(known);
+    const stored = await resortStore.insert(config, req.caller.id);
+    if (stored !== null) {
+      // Stored meanwhile by a concurrent request (or another process).
+      const existing = registry.get(config.id) ?? registry.build(stored);
+      if (!registry.get(existing.id)) registry.add(existing);
+      return answerExisting(existing);
+    }
+    if (!registry.get(candidate.id)) registry.add(candidate);
+    req.log.info(
+      { resortId: candidate.id, configVersion: candidate.configVersion },
+      'resort added',
+    );
+    return reply
+      .code(201)
+      .header('location', location)
+      .send(resortView(candidate));
+  });
 
   app.get<{ Params: { id: string } }>('/v1/resorts/:id', async (req, reply) => {
     const resort = registry.get(req.params.id);

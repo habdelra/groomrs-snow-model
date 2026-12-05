@@ -9,6 +9,7 @@ import { SnowModel } from './jobs/model.ts';
 import { Worker } from './jobs/worker.ts';
 import { ROOT } from './paths.ts';
 import { ResortRegistry } from './resorts/registry.ts';
+import { listStoredResorts } from './resorts/store.ts';
 import { readIniTemplate } from './snowpack/config.ts';
 import { snowpackVersion } from './snowpack/runner.ts';
 import { OpenMeteoClient } from './weather/open-meteo.ts';
@@ -22,9 +23,13 @@ export async function buildServer(config: Config = loadConfig()) {
   }
 
   const iniTemplate = readIniTemplate();
+  // The YAML seeds plus the resorts added through POST /v1/resorts. This one
+  // instance serves the routes and the job worker, so an added resort is
+  // usable by both without a restart.
   const registry = ResortRegistry.load(
     join(ROOT, 'config', 'resorts'),
     iniTemplate,
+    await listStoredResorts(),
   );
   const openMeteo = new OpenMeteoClient({
     baseUrl: config.openMeteoUrl,
