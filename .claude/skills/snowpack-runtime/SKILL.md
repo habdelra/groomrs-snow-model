@@ -68,6 +68,18 @@ On that case, `MO_MICHLMAYR`, `NEUTRAL` (used in SLF's operational example) and 
 
 To debug any failing run, copy its run directory, sed the paths in `io.ini` to the copy, vary one key, and rerun SNOWPACK in the image. Runs are fully reproducible from their directory.
 
+## Melted-out columns and failed computations (src/snowpack/column.ts)
+
+`MO_MICHLMAYR` made the divergence rarer, not impossible: El Colorado's base diverged in CI on 24 Nov 2026 (issue #11) while a 5 cm pack melted to 1.4 cm, two months after closing, and completed locally on the same weather. So the service never lets a thin column fail a job:
+
+- **What a failure looks like (measured, 3.7.0).** Exit code 1. stdout has `[E] [<model time>] [Snowpack.cc:998] Temperature out of bound at beginning of iteration!` then `[Snowpack.cc:2170] Snowpack computation not completed`. The output `.smet` is written up to the failing step, and its last row is already garbage (surface −87 °C, depth jumping). No output `.sno`. `runSnowpack` turns this into `SnowpackComputationError` (`computationFailure()` reads the first timed `[E]` line); `runPoint` wraps it in `ModelDivergedError` carrying the partial output and the full forcing.
+- **Thin column: restart from bare ground.** `runPointResilient` (every spin-up, advance, managed day and forecast goes through it) restarts at the last output hour before the failing step's hour when the depth there is below `COLUMN_THRESHOLD_CM` (5 cm), from `bareGroundSno` at that time, and joins the hours. Up to 3 restarts. The failed run is recorded in `model_runs` and listed in a forecast's `files.runs`. Measured on the Holtslag reproducer: restarting at 20:00 from bare ground with the same (diverging) Holtslag settings completed through 1 Feb with 31 cm at the summit.
+- **Deeper column: `not_modelled`.** Thrown on. A refresh catches it per point and reports `column.state: 'not_modelled'` (`reason: 'model_diverged'`, the `[E]` line as `message`), keeps the window's forcing, empty `met`/`profiles`, and the other points run. An initialize still fails.
+- **Melt-through at a saved state.** `#saveCheckpoint` saves a run that reached ≥ 5 cm and ends below it (above 0) as bare ground (`meltedThrough()`), so the next run starts clean and the next snowfall builds a new column. Snow that never reached 5 cm is kept: dropping it would erase early-season accumulation and a first hour of machine snow (3.4 cm). Natural and managed chains each do this; `MANAGED_RULES_VERSION` went to `managed/2` for it.
+- **`state_checkpoints.melted_out_at`** carries when the depth last fell below 5 cm, from state to state while it stays below (null while present, never present, or saved before the column existed). It is `column.meltedOutAt` when the window has no column.
+- The job's restarts are in `provenance.bareGroundRestarts`. `test/fixtures/diverged` is the real Holtslag failure, and `test/helpers/fake-snowpack.ts` replays it for unit tests.
+- A managed refresh now also runs a natural forecast per point, for `points[].column` (the natural column). It is recorded in `model_runs` but not listed in `files.runs`.
+
 ## Outputs → contract (src/snowpack/parse.ts)
 
 Adding or changing a `met` or layer field changes the contract clients read. Document it in `docs/api/result-document.md`, with its unit, a plain-language meaning and a source link. The same applies to changes in how refresh picks and advances checkpoints (`jobs.md`, `endpoints.md`) and to the `weather_coverage` rules in `point-run.ts` (`jobs.md`, `result-document.md`). See the `api-docs` skill.

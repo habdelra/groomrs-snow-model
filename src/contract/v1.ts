@@ -109,8 +109,32 @@ export const ObservationBatchRequest = z.object({
 });
 export type ObservationBatchRequest = z.infer<typeof ObservationBatchRequest>;
 
+// Whether a point has a usable snow column over the result window, as a
+// physical fact: the modelled depth against a fixed threshold. What it means
+// (a season over, a run closed) is the caller's call. See
+// docs/api/result-document.md#column.
+export const Column = z.object({
+  // 'present': the modelled depth reaches thresholdCm at some hour of the
+  // window. 'melted_out': it stays below thresholdCm at every hour.
+  // 'not_modelled': SNOWPACK could not model the point.
+  state: z.enum(['present', 'melted_out', 'not_modelled']),
+  thresholdCm: z.number().describe('cm, the usable-column depth'),
+  snowDepthCm: n('cm at window.from; null when not modelled'),
+  maxSnowDepthCm: n('cm, the most over the window; null when not modelled'),
+  // When the depth last fell below thresholdCm and stayed below through the
+  // window's end, when known; it may be before window.from. Null while the
+  // column is still present at the window's end, or when it is not known.
+  meltedOutAt: isoTime.nullable(),
+  reason: z.enum(['below_threshold', 'model_diverged']).nullable(),
+  message: z.string().nullable(),
+});
+export type Column = z.infer<typeof Column>;
+
 // What the managed chain did at one model point, returned with a result.
 export const ManagedPoint = z.object({
+  // The managed (machine snow and grooming) column over the window. Machine
+  // snow can outlast the natural column.
+  column: Column,
   // Depth of the undisturbed snowpack at the same time, for comparison.
   naturalSnowDepthCm: z.number().describe('cm at the checkpoint'),
   // The first day the managed chain covers; earlier observations are stored
@@ -316,6 +340,9 @@ export const PointResult = z.object({
       }),
     ),
   }),
+  // The natural (weather-only) snow column over the window, on every result.
+  // On a managed result the managed column is in managed.column.
+  column: Column,
   // Present on a managed result: what was applied at this point.
   managed: ManagedPoint.optional(),
 });
@@ -344,6 +371,19 @@ export const ResultDocument = z.object({
     // On a managed result: the caller had sent every observation up to here.
     observationsThrough: isoTime.nullable().optional(),
     managedRulesVersion: z.string().optional(),
+    // Snow columns this job dropped to bare ground: a saved state that had
+    // melted through the column threshold, or a run restarted after SNOWPACK
+    // failed on a thin snowpack.
+    bareGroundRestarts: z.array(
+      z.object({
+        pointId: z.string(),
+        scenario: z.enum(['natural', 'managed']),
+        at: isoTime,
+        snowDepthCm: z.number().describe('cm dropped'),
+        reason: z.enum(['below_threshold', 'model_diverged']),
+        message: z.string().nullable(),
+      }),
+    ),
   }),
   points: z.array(PointResult),
   dataGaps: z.array(DataGap),

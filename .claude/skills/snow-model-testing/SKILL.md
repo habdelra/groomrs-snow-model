@@ -27,6 +27,15 @@ Capture runs to a file (`mise run test:integration > /tmp/it.log 2>&1`) and grep
 2. `docker compose cp snow-model:/data/runs/<runId>/output/BASE_run.smet test/fixtures/...`.
 3. Truncate it, and update the exact-value assertions in `test/unit/parse.test.ts`.
 
+Column fixtures (`test/unit/column.test.ts`), real SNOWPACK output from El Colorado on 2026-12-05, two months after closing:
+
+- `el-colorado-base-melt-out.smet`: a melting-out point. A forecast storm builds 21 cm on bare ground (11–13 Dec) and it melts below 5 cm on 15 Dec 17:00.
+- `el-colorado-{base,mid}-bare.smet`: an all-points-bare resort, 48 h below 1.1 cm. Their melt-out times (25 Nov, 3 Dec) are what that day's spin-up stored.
+
+Divergence (`test/unit/diverge.test.ts`): `test/fixtures/diverged` is a real failed computation (Blue Mountain summit with `MO_HOLTSLAG`: the partial `.smet` and the stdout log). `test/helpers/fake-snowpack.ts` is an executable SNOWPACK stand-in that replays it when the input `.sno` has layers and succeeds from bare ground; `FAKE_SNOWPACK_DEPTH_FACTOR` scales the depth to make it a deep column (reported `not_modelled`). Point `config.snowpackBin` at it with a stubbed `openMeteo.hourly`, so `runPointResilient` runs with no Docker or database.
+
+To check the refresh-level `not_modelled` path end to end without touching the shared stack, run a host service on another port against its own database (`DATABASE_URL=…/groomrs_snow_model_scratch PORT=8091 DATA_DIR=<scratch> SNOWPACK_BIN=<wrapper>`), with a wrapper around `scripts/snowpack-in-docker.sh` that fails one station's forecast runs. Its worker then can't claim the stack's jobs. Kill it by PID, not `pkill -f "node src/server.ts"`, which also matches the container's process.
+
 The Open-Meteo client is tested against an injected `fetchImpl` stand-in that answers any date range. Use the client's `now` option to test cache TTL and archive behaviour.
 
 ## Integration tests: rules that keep them deterministic
@@ -35,7 +44,7 @@ The Open-Meteo client is tested against an injected `fetchImpl` stand-in that an
   - Both resorts have snow then (Blue Mountain summit about 32 cm, Vail summit about 63 cm), so "summit has snow" is a safe assertion.
   - When moving dates to a newer winter, check the ECMWF coverage first (`open-meteo-self-host`).
 - **Idempotency keys include `RUN_NONCE`** (`test/helpers/api.ts`), so reruns against the same database create fresh jobs and a fresh lineage. The refresh test then sees its own lineage and must run `advance` + `forecast` per point. Before lineages existed, a rerun reused a 3 Feb checkpoint left by an earlier run and skipped `advance`.
-- **"Current season" uses El Colorado**: its season is the calendar year, so `now` always falls inside one. It asserts completeness, not snow (the snowpack can be gone late in the year).
+- **"Current season" picks a resort that is in season today, on purpose** (`current-season.test.ts`): a closed season's melting snowpack is where SNOWPACK can diverge (issue #11), and the in-season test checks a forecast on a real column. A second test picks a resort **out** of season (El Colorado in the northern winter) and asserts the job completes, every point keeps its 337 hours of forcing, and each `column` agrees with its `met` (`present` iff some hour ≥ 5 cm). It doesn't assert `melted_out`: a 14-day forecast storm can make a closed resort's column `present`, as on 2026-12-05.
 - Tests read Postgres directly through `dbQuery` (PG* from `.mise.toml`) to check what was recorded, such as no new `model_runs` on an idempotent retry.
 - **Observations can't be deleted, so the observations suite uses fixed observation keys** (`it/...`). Its first batch sends the whole starting set, which amends back whatever an earlier run left changed. Only the batch idempotency keys carry `RUN_NONCE`. Keep any new observation in that starting set, or reruns will see leftovers.
 - **State `scenario: 'natural'` in a refresh that must be natural.** The default becomes `managed` once the database holds observations for that resort and season, which the observations suite leaves behind for Blue Mountain 2025/26.

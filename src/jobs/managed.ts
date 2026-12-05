@@ -49,6 +49,9 @@ export interface Checkpoint {
   validTime: Date;
   snoPath: string;
   snowDepthCm: number;
+  // When the column last melted out, carried from state to state while the
+  // depth stays below the column threshold (src/snowpack/column.ts).
+  meltedOutAt: Date | null;
 }
 
 // What the chain needs from the model that owns it.
@@ -61,6 +64,7 @@ export interface ManagedHost {
     from: Date,
     initialSno: string,
     plan: DayPlan,
+    startDepthCm: number,
   ): Promise<PointRunResult>;
   // Saves the state a day's run ended in.
   saveManaged(
@@ -88,7 +92,7 @@ interface Resolution {
 
 export interface ManagedOutcome {
   checkpoint: Checkpoint;
-  applied: Omit<ManagedPoint, 'naturalSnowDepthCm' | 'forecast'>;
+  applied: Omit<ManagedPoint, 'naturalSnowDepthCm' | 'forecast' | 'column'>;
   // What a snowmaking prediction needs: the hours cold enough to make snow
   // up to the target, and the machine-snow hours the chain ended up with.
   coldHours: Map<string, number>;
@@ -152,8 +156,9 @@ export async function advanceManaged(
       sno_path: string;
       snow_depth_cm: number;
       inputs_hash: string;
+      melted_out_at: Date | null;
     }>(
-      `SELECT id, valid_time, sno_path, snow_depth_cm, inputs_hash FROM state_checkpoints
+      `SELECT id, valid_time, sno_path, snow_depth_cm, inputs_hash, melted_out_at FROM state_checkpoints
        WHERE lineage_id = $1 AND point_id = $2 AND scenario = 'managed'
          AND valid_time > $3 AND valid_time <= $4`,
       [lineageId, point.id, t0, target],
@@ -165,6 +170,7 @@ export async function advanceManaged(
         validTime: r.valid_time,
         snoPath: r.sno_path,
         snowDepthCm: r.snow_depth_cm,
+        meltedOutAt: r.melted_out_at,
       });
     }
   });
@@ -200,6 +206,7 @@ export async function advanceManaged(
         dayStart(i),
         await readFile(checkpoint.snoPath, 'utf8'),
         plans[i]!,
+        checkpoint.snowDepthCm,
       );
       checkpoint = await host.saveManaged(
         point,
