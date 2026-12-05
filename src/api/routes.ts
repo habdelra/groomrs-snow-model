@@ -1,4 +1,5 @@
 import { createReadStream } from 'node:fs';
+import type { SnowmakingSeason } from '../observations/plan.ts';
 import { readFile, stat } from 'node:fs/promises';
 import { join, normalize, sep } from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -224,6 +225,7 @@ export async function registerRoutes(app: FastifyInstance, deps: ApiDeps) {
       scenario?: 'natural' | 'managed';
       groomingDefault?: 'none' | 'nightly';
       snowmakingForecast?: 'none' | 'predicted';
+      snowmakingSeason?: SnowmakingSeason;
     },
   ) {
     try {
@@ -343,6 +345,9 @@ export async function registerRoutes(app: FastifyInstance, deps: ApiDeps) {
           scenario,
           groomingDefault: parsed.data.groomingDefault ?? 'none',
           snowmakingForecast: parsed.data.snowmakingForecast ?? 'none',
+          ...(parsed.data.snowmakingSeason === undefined
+            ? {}
+            : { snowmakingSeason: parsed.data.snowmakingSeason }),
         },
       );
     },

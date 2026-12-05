@@ -22,6 +22,8 @@ export type InitializeRequest = z.infer<typeof InitializeRequest>;
 // asOf is never in the future, so a window this long never ends past it.
 export const MAX_HORIZON_HOURS = 14 * 24;
 
+const monthDay = z.string().regex(/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/);
+
 export const RefreshRequest = z.object({
   idempotencyKey: z.string().min(1).max(200),
   asOf: isoTime.optional(),
@@ -37,6 +39,13 @@ export const RefreshRequest = z.object({
   // forecast, from how much of the recent cold it used (managed runs only).
   // Left out, no snowmaking is assumed ahead of time.
   snowmakingForecast: z.enum(['none', 'predicted']).optional(),
+  // When the resort makes snow, resort time: 'MM-DD' to 'MM-DD' inclusive
+  // (from after to wraps the new year), or 'none' for a resort that makes no
+  // snow. A base-depth gap is read as machine snow only inside it, and
+  // predicted snowmaking stays inside it. Left out, any day can have it.
+  snowmakingSeason: z
+    .union([z.literal('none'), z.object({ from: monthDay, to: monthDay })])
+    .optional(),
 });
 export type RefreshRequest = z.infer<typeof RefreshRequest>;
 
@@ -209,6 +218,19 @@ export const ManagedPoint = z.object({
       removedHours: z.number().int(),
       // Reported minus modelled after the correction. Not forced in.
       residualCm: z.number().describe('cm'),
+      // How the gap was read: machine snow added or taken back, a weather
+      // error left as it is, or within the tolerance.
+      readAs: z.enum(['within_tolerance', 'machine_snow', 'weather_error']),
+      // Why a gap was read as a weather error; null otherwise.
+      readAsReason: z
+        .enum([
+          'no_snowmaking',
+          'outside_snowmaking_season',
+          'after_storm',
+          'no_cold_hours',
+          'no_machine_snow_to_take_back',
+        ])
+        .nullable(),
       note: z.string().nullable(),
     }),
   ),

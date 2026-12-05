@@ -71,11 +71,18 @@ For each reading, at each model point it applies to:
 5. **Or take it back.** When the model is deeper than the report, machine-snow hours are removed instead, most recent first. Only machine snow can be removed, so the pack never goes below what the weather left.
 6. **Report what is left.** The remaining gap comes back with the result. It is never forced in.
 
+A gap the resort can't have made is not machine snow. The refresh's `snowmakingSeason` says when the resort makes snow; a gap is put down to the weather model instead, and adds nothing, when:
+
+- the resort makes no snow (`snowmakingSeason: "none"`);
+- the reading's day, in resort time, is outside the season;
+- 10 mm or more of precipitation fell in the 72 hours before the comparison: the model more likely under-called the storm.
+
+Inside the season only in-season cold hours take machine snow. A gap where the model is deeper is still answered by taking machine snow back, whatever the season. Each reading's result says how it was read and why ([`readAs`, `readAsReason`](api/result-document.md#basedepth)). With no `snowmakingSeason` the service assumes snow can be made on any cold hour.
+
 The correction goes into SNOWPACK's own machine-snow input, so SNOWPACK builds the layers with the density and wetness it gives machine snow.
 
 Limits:
 
-- **A resort that makes no snow gets machine snow anyway** if its report is deeper than the model. The service cannot tell a snowmaking gap from a weather error. Do not send base depth for such a resort until that is handled.
 - **A resort's base depth is its own measure**, taken where it chooses. No per-resort bias is learned yet.
 - **The correction is in depth, not mass.** SNOWPACK 3.7.0 makes machine snow about 100 kg/m³ too light, so a matched depth holds less water than the real pack.
 

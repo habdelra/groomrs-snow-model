@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { SnowmakingSeason } from '../observations/plan.ts';
 import type { PoolClient } from 'pg';
 import type { JobStatus } from '../contract/v1.ts';
 import { getPool, withClient } from '../db.ts';
@@ -33,6 +34,7 @@ export interface JobRequest {
   scenario?: 'natural' | 'managed';
   groomingDefault?: 'none' | 'nightly';
   snowmakingForecast?: 'none' | 'predicted';
+  snowmakingSeason?: SnowmakingSeason;
 }
 
 interface JobRow {

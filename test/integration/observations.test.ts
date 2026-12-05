@@ -47,6 +47,8 @@ interface ManagedPoint {
     addedHours: number;
     removedHours: number;
     residualCm: number;
+    readAs: string;
+    readAsReason: string | null;
     note: string | null;
   }>;
 }
@@ -399,6 +401,8 @@ describe('observations and the managed snowpack', () => {
         assert.equal(reading.reportedCm, 120);
         assert.ok(reading.modelledBeforeCm < 120);
         assert.ok(reading.addedHours > 0, 'machine snow was added');
+        assert.equal(reading.readAs, 'machine_snow');
+        assert.equal(reading.readAsReason, null);
         assert.equal(reading.removedHours, 0);
         assert.ok(reading.modelledAfterCm > reading.modelledBeforeCm + 5);
         // A share of the gap is closed, never the whole of it at once.
@@ -486,6 +490,44 @@ describe('observations and the managed snowpack', () => {
       assert.equal(summit.forecast.snowmaking.reason, 'not_requested');
       assert.deepEqual(summit.forecast.snowmaking.nights, []);
       assert.equal(base.forecast.today.status, 'none');
+    },
+  );
+
+  test(
+    'a gap outside the snowmaking season, or at a resort with none, is a weather error',
+    { timeout: 10 * 60_000 },
+    async () => {
+      for (const [tag, season, reason] of [
+        ['no-snowmaking', 'none', 'no_snowmaking'],
+        [
+          'out-of-season',
+          { from: '11-01', to: '01-31' },
+          'outside_snowmaking_season',
+        ],
+      ] as const) {
+        const { doc } = await refresh(tag, {
+          scenario: 'managed',
+          snowmakingSeason: season,
+          snowmakingForecast: 'predicted',
+        });
+        for (const p of doc.points) {
+          const m = p.managed!;
+          const reading = m.baseDepth.find(
+            (b) => b.observationKey === KEY.depth,
+          );
+          assert.ok(reading, `${tag} ${p.id}: the reading is answered`);
+          assert.equal(reading.readAs, 'weather_error', `${tag} ${p.id}`);
+          assert.equal(reading.readAsReason, reason);
+          assert.equal(reading.addedHours, 0);
+          assert.equal(reading.modelledAfterCm, reading.modelledBeforeCm);
+          assert.ok(reading.note);
+          // Only the sighted guns remain, so no machine snow from base depth.
+          assert.ok(
+            !m.technicalSnow.some((t) => t.basis.includes('base_depth')),
+            `${tag} ${p.id}: no machine snow from base depth`,
+          );
+        }
+      }
     },
   );
 
