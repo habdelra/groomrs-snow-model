@@ -171,7 +171,10 @@ export class ResortRegistry {
     return this.#resorts.get(id);
   }
 
+  // Ordered by id, seeds and added resorts together.
   all(): Resort[] {
-    return [...this.#resorts.values()];
+    return [...this.#resorts.values()].sort((a, b) =>
+      a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+    );
   }
 }

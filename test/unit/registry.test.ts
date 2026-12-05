@@ -122,7 +122,10 @@ test('stored resorts load beside the seeds and version like them', () => {
   const registry = ResortRegistry.load(join(ROOT, 'config', 'resorts'), ini, [
     { id: 'test-resort', config: shuffled },
   ]);
-  assert.equal(registry.all().length, 4);
+  assert.deepEqual(
+    registry.all().map((r) => r.id),
+    ['blue-mountain-pa', 'el-colorado-cl', 'test-resort', 'vail-co'],
+  );
   assert.equal(
     registry.get('test-resort')?.configVersion,
     parseResort(yaml, ini).configVersion,
