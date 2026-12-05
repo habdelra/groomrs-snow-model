@@ -66,7 +66,7 @@ test('a single resort, and a 404 for an unknown one', async () => {
 // POST /v1/resorts end to end, without creating a resort: there is no way to
 // delete one, and a test resort would show in GET /v1/resorts for every
 // client of a long-lived stack. Creation (201) is covered by
-// test/unit/add-resort.test.ts.
+// resort-store.test.ts on a scratch database, and test/unit/add-resort.test.ts.
 test('adding a resort needs can_add_resorts, a valid config and never replaces one', async () => {
   const vail = parseYaml(
     readFileSync(join(ROOT, 'config', 'resorts', 'vail-co.yaml'), 'utf8'),
