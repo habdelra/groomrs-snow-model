@@ -171,3 +171,53 @@ test('add makes a resort available at once and never replaces one', () => {
   );
   assert.equal(registry.get('test-resort')?.name, 'Test');
 });
+
+test('strings that reach paths, SMET headers or Intl are checked', () => {
+  const rejects = (patch: (c: typeof json) => unknown, field: RegExp) =>
+    assert.throws(() => resortFromConfig(patch(structuredClone(json))), field);
+  for (const model of [
+    '../../states/vail-co',
+    'ecmwf/ifs025',
+    '..',
+    '',
+    'ECMWF',
+  ])
+    rejects((c) => ({ ...c, weather: { ...c.weather, model } }), /model/);
+  for (const name of ['Vail\nnSnowLayerData = 3', 'Vail\r', 'a\tb', ''])
+    rejects((c) => ({ ...c, name }), /name/);
+  rejects(
+    (c) => ({ ...c, location: { ...c.location, region: 'X\n[DATA]' } }),
+    /region/,
+  );
+  for (const timezone of ['Not/AZone', 'America/Nowhere', ''])
+    rejects(
+      (c) => ({ ...c, location: { ...c.location, timezone } }),
+      /timezone/,
+    );
+  // Real values still pass.
+  const ok = resortFromConfig({
+    ...json,
+    name: 'Les 2 Alpes – Vénosc',
+    location: { ...json.location, timezone: 'America/Argentina/Mendoza' },
+    weather: { ...json.weather, model: 'gfs_seamless' },
+  });
+  assert.equal(ok.weather.model, 'gfs_seamless');
+});
+
+test('the seeds keep their configVersions under the tightened schema', () => {
+  // Pinned when the schema was tightened; refinements must not change the
+  // parsed output that configVersion hashes. Editing a seed or the ini
+  // template changes these on purpose: update them, and re-initialize.
+  const registry = ResortRegistry.load(
+    join(ROOT, 'config', 'resorts'),
+    readIniTemplate(),
+  );
+  assert.deepEqual(
+    Object.fromEntries(registry.all().map((r) => [r.id, r.configVersion])),
+    {
+      'blue-mountain-pa': '3dbb0ac32889',
+      'el-colorado-cl': '0db9d8232d26',
+      'vail-co': '793ded04f3cd',
+    },
+  );
+});

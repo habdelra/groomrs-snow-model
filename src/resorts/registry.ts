@@ -5,19 +5,45 @@ import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import type { Hemisphere, SeasonPolicy } from '../season.ts';
 
+// Free text that is written into SMET headers (station_name), so a newline
+// or other control character would inject header lines.
+const hasControlChar = (s: string) =>
+  [...s].some((ch) => {
+    const code = ch.charCodeAt(0);
+    return code < 0x20 || code === 0x7f;
+  });
+const text = z
+  .string()
+  .min(1)
+  .refine((s) => !hasControlChar(s), 'no control characters or newlines');
+
+function isIanaTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // The resort config: a YAML seed in config/resorts, or the body of
 // POST /v1/resorts (stored in the `resorts` table). Both go through this one
 // schema, which also fixes key order, so configVersion doesn't depend on how
-// the config was written or on jsonb's key order.
+// the config was written or on jsonb's key order. It is an HTTP boundary:
+// `weather.model` becomes a path segment of the weather cache, `name` goes
+// into SMET headers and `timezone` into Intl, so each is checked here.
+// Refinements don't change the parsed output, so configVersions don't move.
+// Tightening this later fails any stored row that no longer passes, and that
+// stops the service at startup (ResortRegistry.load).
 export const ResortConfigSchema = z.object({
   id: z.string().regex(/^[a-z0-9-]+$/),
-  name: z.string(),
+  name: text,
   location: z.object({
     country: z.string().length(2),
-    region: z.string(),
+    region: text,
     latitude: z.number().min(-90).max(90),
     longitude: z.number().min(-180).max(180),
-    timezone: z.string(),
+    timezone: z.string().refine(isIanaTimeZone, 'unknown IANA time zone'),
   }),
   hemisphere: z.enum(['north', 'south']),
   elevationsM: z
@@ -30,7 +56,8 @@ export const ResortConfigSchema = z.object({
   }),
   weather: z.object({
     provider: z.literal('open-meteo'),
-    model: z.string(),
+    // A path segment of the weather cache: lowercase, digits, underscores.
+    model: z.string().regex(/^[a-z0-9_]+$/),
   }),
   sources: z.array(z.string().url()).default([]),
 });
