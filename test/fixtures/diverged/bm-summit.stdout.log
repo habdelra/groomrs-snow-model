@@ -1,0 +1,17 @@
+[i] [2026-12-05T17:09:18] ---> Start SNOWPACK in RESEARCH mode
+[i] []                 snowpack compiled on Apr 29 2024 at 14:06:49
+[i] []                 Experiment : run
+[i] []                 Output dir : /data/runs/d53234c1-ab45-400b-97f1-95c034039b89/output
+
+[i] []                 Run on meteo station SUMMIT
+[i] []                 Reading snow cover data for station SUMMIT
+[i] []                 Finished initializing station SUMMIT
+[i] []                 No *.haz file(s) to erase
+[i] []                 No *.sno file(s) to erase
+[i] []                 No file /data/runs/d53234c1-ab45-400b-97f1-95c034039b89/output/SUMMIT_run.ini to erase
+[i] [2026-12-05T17:09:18] ---> Start simulation for SUMMIT on 2025-11-29T23:45:00+00:00
+[i] []                 End date specified by user: 2026-02-01T00:00:00+00:00
+[i] []                 Integration step length: 15.000000 min
+[E] [2025-12-01T21:15:00] [Snowpack.cc:998] Temperature out of bound at beginning of iteration!
+[i] [2026-12-05T17:09:18] ---> At node n=2 (nN=3, SoilNode=0): T=186.06
+[E] [2025-12-01T21:15:00] [Snowpack.cc:2170] Snowpack computation not completed

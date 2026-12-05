@@ -36,7 +36,8 @@ All numbers are metric and name their unit (see [Units](overview.md#units)). Fie
       "forcing": ["…"],
       "met": ["…"],
       "profiles": ["…"],
-      "files": { "…": "…" }
+      "files": { "…": "…" },
+      "column": { "…": "…" }
     }
   ],
   "dataGaps": []
@@ -73,7 +74,9 @@ All numbers are metric and name their unit (see [Units](overview.md#units)). Fie
 | `snowpackVersion`     | string         | SNOWPACK version used.                                                                                                                                                                                                      |
 | `serviceVersion`      | string         | Version of this service.                                                                                                                                                                                                    |
 | `observationsThrough` | string \| null | Managed results only (absent on natural ones). The latest `through` any observation batch for the resort stated when the result was made: you had sent everything observed up to here. `null` if the resort has no batches. |
-| `managedRulesVersion` | string         | Managed results only. Names the version of the rules that turn observations into grooming and machine snow, for example `managed/1`. It changes when a rule changes what the same observations produce.                     |
+| `managedRulesVersion` | string         | Managed results only. Names the version of the rules that turn observations into grooming and machine snow, for example `managed/2`. It changes when a rule changes what the same observations produce.                     |
+| `bareGroundRestarts`  | array          | Snow columns this job dropped to bare ground. See [Bare-ground restarts](#bare-ground-restarts). Usually empty. Absent on results made before it was added.                                                                 |
+| `stabilityFallbacks`  | array          | Runs this job repeated with neutral atmospheric stability after a failed computation. See [Bare-ground restarts](#bare-ground-restarts). Usually empty. Absent on results made before it was added.                         |
 
 ### Scenarios
 
@@ -86,16 +89,17 @@ The refresh request picks the scenario (see [`scenario`](endpoints.md#post-v1res
 
 ## Point
 
-| Field        | Type   | Description                                                                      |
-| ------------ | ------ | -------------------------------------------------------------------------------- |
-| `id`         | string | `base`, `mid` or `summit`.                                                       |
-| `elevationM` | number | Elevation of the modelled column, m.                                             |
-| `state`      | object | The saved snowpack state the forecast started from.                              |
-| `forcing`    | array  | Hourly weather fed to SNOWPACK. See [Forcing](#forcing-hourly-weather).          |
-| `met`        | array  | SNOWPACK's hourly output. See [Met](#met-hourly-snowpack-series).                |
-| `profiles`   | array  | Layer profiles every 3 hours. See [Profiles](#profiles).                         |
-| `files`      | object | The forecast run's id and native files. See [`files`](#files).                   |
-| `managed`    | object | Managed results only: what was applied at this point. See [`managed`](#managed). |
+| Field        | Type   | Description                                                                                     |
+| ------------ | ------ | ----------------------------------------------------------------------------------------------- |
+| `id`         | string | `base`, `mid` or `summit`.                                                                      |
+| `elevationM` | number | Elevation of the modelled column, m.                                                            |
+| `state`      | object | The saved snowpack state the forecast started from.                                             |
+| `forcing`    | array  | Hourly weather fed to SNOWPACK. See [Forcing](#forcing-hourly-weather).                         |
+| `met`        | array  | SNOWPACK's hourly output. See [Met](#met-hourly-snowpack-series).                               |
+| `profiles`   | array  | Layer profiles every 3 hours. See [Profiles](#profiles).                                        |
+| `files`      | object | The forecast run's id and native files. See [`files`](#files).                                  |
+| `column`     | object | Whether the natural snowpack has a usable snow column over the window. See [`column`](#column). |
+| `managed`    | object | Managed results only: what was applied at this point. See [`managed`](#managed).                |
 
 ### `state`
 
@@ -105,9 +109,76 @@ The refresh request picks the scenario (see [`scenario`](endpoints.md#post-v1res
 | `checkpointValidTime` | string        | When the state is valid. Equal to `window.from`.                                                                                                  |
 | `snowDepthCm`         | number        | Modelled snow depth at the checkpoint, cm. On a managed result, the managed snowpack's depth; `managed.naturalSnowDepthCm` gives the natural one. |
 
+### `column`
+
+Whether the point has a usable snow column over the window: the modelled snow depth against a fixed threshold. It is a physical fact, not a verdict. Whether a resort's season is over, or a run is skiable, is for the caller to decide. Every point has one, and it never makes a job fail: a point that has melted out, or that SNOWPACK could not model, is reported here and the other points still run.
+
+`points[].column` describes the **natural** snowpack (weather only), on natural and managed results alike. On a managed result the managed snowpack (machine snow and grooming) has its own, [`managed.column`](#managed), with the same fields: machine snow often outlasts the natural column.
+
+Example: El Colorado's base two months after its season closed, a 120-hour refresh (result `99fe4364-…`):
+
+```json
+"column": {
+  "state": "melted_out",
+  "thresholdCm": 5,
+  "snowDepthCm": 0,
+  "maxSnowDepthCm": 1.089,
+  "meltedOutAt": "2026-11-25T17:00:00.000Z",
+  "reason": "below_threshold",
+  "message": "modelled snow depth stayed below 5 cm in all 121 hours of the window (max 1.089 cm)"
+}
+```
+
+| Field            | Type           | Description                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `state`          | string         | `present`: the modelled depth reaches `thresholdCm` in at least one hour of the window. `melted_out`: it stays below `thresholdCm` in every hour of the window, so the ground is bare or nearly bare throughout. `not_modelled`: SNOWPACK could not model the point (see below).                                                                                                            |
+| `thresholdCm`    | number         | The depth of a usable column the service applied, cm. Currently 5.                                                                                                                                                                                                                                                                                                                          |
+| `snowDepthCm`    | number \| null | Modelled depth at `window.from`, cm. `null` when `not_modelled`.                                                                                                                                                                                                                                                                                                                            |
+| `maxSnowDepthCm` | number \| null | The greatest modelled depth in the window, cm. `null` when `not_modelled`.                                                                                                                                                                                                                                                                                                                  |
+| `meltedOutAt`    | string \| null | UTC. When the depth last fell below `thresholdCm`, if it then stayed below through `window.to`. Inside the window when the column melts out during it (a `present` column that is gone by the end), and before `window.from` when the window has no column at all. `null` when the column is still there at `window.to`, when the point never had one this season, or when it is not known. |
+| `reason`         | string \| null | The physical cause when `state` is not `present`: `below_threshold` for `melted_out`, `model_diverged` for `not_modelled`. `null` when `present`.                                                                                                                                                                                                                                           |
+| `message`        | string \| null | A short detail for people, not for parsing: the hours and the greatest depth for `melted_out`, SNOWPACK's error line for `not_modelled`. `null` when `present`.                                                                                                                                                                                                                             |
+
+**Why 5 cm.** Below about 5 cm a modelled column is snow in name only. This service models snow lying on unfrozen ground (a constant 0 °C ground surface, no soil model), so a few centimetres melt from below within days, and real ground roughness (rocks, grass, tussocks) pokes through that little snow. It is also the regime in which SNOWPACK's surface energy balance can fail to converge on a melting snowpack of a centimetre or two. 5 cm is far below any depth a resort would run lifts on, so a point above it is not claimed to be skiable. It only separates "some snow" from "essentially bare". There is no "for N hours" rule: `melted_out` needs every hour of the window below the threshold, and one hour at or above it is enough for `present`.
+
+**Reading it.** `present` with a `meltedOutAt` inside the window means the column is forecast to melt out before `window.to`; `present` with `snowDepthCm` below `thresholdCm` means it builds during the window (a forecast storm on bare ground). A long window two months after a closing can be `present` only because of one forecast storm, so look at `snowDepthCm`, `maxSnowDepthCm` and `meltedOutAt` together, or at `met` itself.
+
+**`not_modelled`.** SNOWPACK's computation failed (its log says `Temperature out of bound at beginning of iteration!` / `Snowpack computation not completed`) on a forecast run over a column deeper than `thresholdCm`, and running it again with neutral atmospheric stability failed too, so there is no modelled snow for the point. The point still has its full `forcing` (hourly weather for the window), and `met` and `profiles` are empty arrays. `files` names the run that failed (its log is downloadable) and `files.runs` is empty. `state` is the saved state the forecast started from. Only a forecast can end this way: a run that saves state always finishes (see [Bare-ground restarts](#bare-ground-restarts)), so the next refresh models the point again.
+
+Results made before `column` was added don't have it, and the schema marks it optional.
+
+### Bare-ground restarts
+
+A snowpack that has melted below the threshold carries no usable snow, and keeping a centimetre or two of it in the model only invites SNOWPACK's numerics to fail. So the service drops it to bare ground, and the next snowfall builds a new column from there:
+
+- **`below_threshold`**: a run that ends a saved state (the advance to `window.from`, a spin-up, or a day of the managed chain) **melted** the column through `thresholdCm`: it reached the threshold at some hour, ends below it with some snow left, and has lost at least a quarter of its snow water equivalent since that hour. The state is saved as bare ground at that time. Depth alone is not enough: snow that only settles or is groomed below the threshold keeps its water and is kept, as is snow that never reached the threshold (early-season snow, a first hour of machine snow).
+- **`model_diverged`**: a run's computation failed. With less than `thresholdCm` of snow at the last hour before the failure, the run restarts from bare ground at that hour, and the result carries both runs' hours. On a deeper column the run is first repeated with neutral atmospheric stability (listed in `stabilityFallbacks`, below). If that fails too, a run that saves state still restarts from bare ground at that hour, so the season's state always moves on and a later refresh is not stuck on the same failing hours; `snowDepthCm` then shows the real column that was lost. A forecast reports the point [`not_modelled`](#column) instead.
+
+`provenance.bareGroundRestarts` lists the ones this job made. Restarts in earlier jobs (a spin-up, earlier refreshes) shaped the saved state but aren't listed; `column.meltedOutAt` still says when the column went.
+
+| Field         | Type           | Description                                                                                 |
+| ------------- | -------------- | ------------------------------------------------------------------------------------------- |
+| `pointId`     | string         | The point.                                                                                  |
+| `scenario`    | string         | `natural` or `managed`: which snowpack was dropped.                                         |
+| `at`          | string         | UTC. When the column was dropped: the saved state's time, or the hour the run restarted at. |
+| `snowDepthCm` | number         | The depth dropped, cm.                                                                      |
+| `reason`      | string         | `below_threshold` or `model_diverged`, as above.                                            |
+| `message`     | string \| null | SNOWPACK's error line for `model_diverged`, `null` otherwise.                               |
+
+`provenance.stabilityFallbacks` lists the runs this job repeated with `ATMOSPHERIC_STABILITY = NEUTRAL` (SNOWPACK's neutral surface layer, the setting of SLF's operational example) after the computation failed on a column too deep to drop. The repeated run starts from the same state over the same span, so the column is kept. Usually empty; absent on older results.
+
+| Field       | Type   | Description                                         |
+| ----------- | ------ | --------------------------------------------------- |
+| `pointId`   | string | The point.                                          |
+| `scenario`  | string | `natural` or `managed`.                             |
+| `from`      | string | UTC. Start of the repeated run.                     |
+| `to`        | string | UTC. End of the repeated run.                       |
+| `stability` | string | Always `NEUTRAL`.                                   |
+| `message`   | string | SNOWPACK's error line from the attempt that failed. |
+
 ### Time series alignment
 
-`forcing` and `met` hold one entry per hour from `window.from` to `window.to` **inclusive**, so a 48-hour window has 49 entries. Entries are in time order, and entries with the same index have the same `time`.
+`forcing` and `met` hold one entry per hour from `window.from` to `window.to` **inclusive**, so a 48-hour window has 49 entries. On a [`not_modelled`](#column) point `met` is empty. Entries are in time order, and entries with the same index have the same `time`.
 
 ### Forcing (hourly weather)
 
@@ -257,7 +328,7 @@ Clients that group by the main ICSSG class can take the first two letters of the
 
 ### `files`
 
-The SNOWPACK runs behind the point's forecast. A natural result has one run. A managed result has two: the window's first UTC day, then the rest of the window (see [`managed.forecast`](#forecast)). A one-day window has only the first.
+The SNOWPACK runs behind the point's forecast. A natural result has one run. A managed result has two: the window's first UTC day, then the rest of the window (see [`managed.forecast`](#forecast)). A one-day window has only the first. A run that [restarted from bare ground](#bare-ground-restarts) after a failed computation adds the failed run before it, ending where the restart begins. The natural forecast run behind `column` on a managed result is not listed.
 
 | Field   | Type          | Description                                                                                                                      |
 | ------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------- |
@@ -350,14 +421,15 @@ Example: Blue Mountain's summit, a managed refresh for 20 February 2026 with `sn
 
 The summit's `state.snowDepthCm` in the same result is 72.0 cm, against 20.1 cm natural.
 
-| Field                | Type   | Description                                                                                                                                                                                                                                                                                                         |
-| -------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `naturalSnowDepthCm` | number | Depth of the natural snowpack at the same checkpoint (`window.from`), cm. The difference from `state.snowDepthCm` is roughly how much of the pack is made, though grooming also compacts it.                                                                                                                        |
-| `appliedFrom`        | string | Where the managed snowpack starts: the time of the season's spin-up state (the `asOf` day of the [initialize](endpoints.md#post-v1resortsidseasonsseasoninitialize) job that started the lineage). Observations before it are stored but not applied. To apply a longer history, initialize with an earlier `asOf`. |
-| `groomedNights`      | array  | Grooming passes applied before the window, oldest first. See below.                                                                                                                                                                                                                                                 |
-| `technicalSnow`      | array  | Machine snow added before the window, per UTC day. See below.                                                                                                                                                                                                                                                       |
-| `baseDepth`          | array  | How each base-depth reading was answered. See below.                                                                                                                                                                                                                                                                |
-| `forecast`           | object | Grooming and machine snow assumed inside the window. See below.                                                                                                                                                                                                                                                     |
+| Field                | Type   | Description                                                                                                                                                                                                                                                                                                            |
+| -------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `column`             | object | The managed snowpack's column over the window, with the same fields as [`column`](#column). `points[].column` is the natural one. When the managed chain itself could not be modelled, its `state` is `not_modelled` and `groomedNights`, `technicalSnow` and `baseDepth` are empty, because nothing could be applied. |
+| `naturalSnowDepthCm` | number | Depth of the natural snowpack at the same checkpoint (`window.from`), cm. The difference from `state.snowDepthCm` is roughly how much of the pack is made, though grooming also compacts it.                                                                                                                           |
+| `appliedFrom`        | string | Where the managed snowpack starts: the time of the season's spin-up state (the `asOf` day of the [initialize](endpoints.md#post-v1resortsidseasonsseasoninitialize) job that started the lineage). Observations before it are stored but not applied. To apply a longer history, initialize with an earlier `asOf`.    |
+| `groomedNights`      | array  | Grooming passes applied before the window, oldest first. See below.                                                                                                                                                                                                                                                    |
+| `technicalSnow`      | array  | Machine snow added before the window, per UTC day. See below.                                                                                                                                                                                                                                                          |
+| `baseDepth`          | array  | How each base-depth reading was answered. See below.                                                                                                                                                                                                                                                                   |
+| `forecast`           | object | Grooming and machine snow assumed inside the window. See below.                                                                                                                                                                                                                                                        |
 
 #### `groomedNights`
 

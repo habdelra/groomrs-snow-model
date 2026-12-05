@@ -1,0 +1,290 @@
+import assert from 'node:assert/strict';
+import { readFile, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { after, before, describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import type { ResultDocument } from '../../src/contract/v1.ts';
+import type { Resort, ResortRegistry } from '../../src/resorts/registry.ts';
+import type {
+  HourlyWeather,
+  OpenMeteoClient,
+} from '../../src/weather/open-meteo.ts';
+
+// SnowModel itself, driven job by job, with SNOWPACK replaced by the fake in
+// test/helpers (plan mode) and the weather stubbed. It needs only the
+// stack's Postgres, and works in its own scratch database, so nothing here
+// touches the service's data. It pins down what a client can't easily
+// provoke: a point SNOWPACK cannot model, a deep-column failure while state
+// advances, and a melt-out carried from one saved state to the next.
+
+const FAKE_SNOWPACK = join(
+  dirname(fileURLToPath(import.meta.url)),
+  '..',
+  'helpers',
+  'fake-snowpack.ts',
+);
+const DB = `groomrs_snow_model_it_${Date.now().toString(36)}`;
+
+// Connect to the maintenance database with the same PG* settings.
+async function admin(sql: string) {
+  const c = new pg.Client({ database: 'postgres' });
+  await c.connect();
+  try {
+    await c.query(sql);
+  } finally {
+    await c.end();
+  }
+}
+
+delete process.env.DATABASE_URL;
+process.env.PGDATABASE = DB;
+const db = await import('../../src/db.ts');
+const queue = await import('../../src/jobs/queue.ts');
+const { SnowModel } = await import('../../src/jobs/model.ts');
+const { loadConfig } = await import('../../src/config.ts');
+const { parseResort } = await import('../../src/resorts/registry.ts');
+const { readIniTemplate } = await import('../../src/snowpack/config.ts');
+
+const dataDir = await mkdtemp(join(tmpdir(), 'snow-model-recovery-'));
+
+before(async () => {
+  await admin(`CREATE DATABASE ${DB}`);
+  await db.migrateToLatest();
+});
+
+after(async () => {
+  await db.closePool();
+  await admin(`DROP DATABASE IF EXISTS ${DB}`);
+  await rm(dataDir, { recursive: true, force: true });
+  delete process.env.FAKE_SNOWPACK_PLAN;
+});
+
+function resort(id: string): Resort {
+  return parseResort(`
+id: ${id}
+name: Test ${id}
+location: { country: US, region: X, latitude: 40.82, longitude: -75.51, timezone: America/New_York }
+hemisphere: north
+elevationsM: { base: 100, summit: 500 }
+season: { typicalOpening: '01-05', typicalClosing: '03-31', spinupDays: 5 }
+weather: { provider: open-meteo, model: ecmwf_ifs025 }
+`);
+}
+
+function weather(start: Date, end: Date): HourlyWeather[] {
+  const hours: HourlyWeather[] = [];
+  for (let t = start.getTime(); t <= end.getTime(); t += 3_600_000) {
+    hours.push({
+      time: new Date(t).toISOString(),
+      airTempC: -4,
+      relativeHumidityPct: 60,
+      windSpeedMs: 3,
+      windDirectionDeg: 270,
+      shortwaveWm2: 0,
+      precipitationMm: 0,
+      rainMm: 0,
+      snowfallCm: 0,
+      cloudCoverPct: 40,
+      surfacePressureHpa: null,
+    });
+  }
+  return hours;
+}
+
+function modelFor(r: Resort) {
+  return new SnowModel({
+    config: {
+      ...loadConfig({}),
+      dataDir,
+      snowpackBin: FAKE_SNOWPACK,
+      snowpackTimeoutMs: 30_000,
+    },
+    registry: { get: () => r } as unknown as ResortRegistry,
+    openMeteo: {
+      hourly: async (_r: unknown, _p: unknown, start: Date, end: Date) => ({
+        provider: 'open-meteo' as const,
+        model: 'ecmwf_ifs025',
+        hours: weather(start, end),
+        sources: [],
+        retrievedAt: '2026-03-01T00:00:00.000Z',
+      }),
+    } as unknown as OpenMeteoClient,
+    iniTemplate: readIniTemplate(),
+    snowpackVersion: '3.7.0',
+  });
+}
+
+type Plan = Record<
+  string,
+  { cm: number; melt?: boolean; fail?: string; neutralFails?: boolean }
+>;
+
+async function run(
+  r: Resort,
+  plan: Plan,
+  kind: 'initialize' | 'refresh',
+  asOf: string,
+): Promise<{ jobId: string; doc?: ResultDocument }> {
+  process.env.FAKE_SNOWPACK_PLAN = JSON.stringify(plan);
+  const { job } = await queue.createJob({
+    kind,
+    resortId: r.id,
+    season: '2025/26',
+    idempotencyKey: `${r.id}/${kind}/${asOf}`,
+    request: {
+      input: {},
+      asOf,
+      ...(kind === 'refresh'
+        ? {
+            horizonHours: 48,
+            scenario: 'natural',
+            groomingDefault: 'none',
+            snowmakingForecast: 'none',
+          }
+        : {}),
+    },
+  });
+  const { resultId } = await modelFor(r).run(job);
+  await queue.finishJob(job.id, 'complete', resultId ? { resultId } : {});
+  if (!resultId) return { jobId: job.id };
+  const rows = await db.withClient((c) =>
+    c.query<{ document_path: string }>(
+      'SELECT document_path FROM results WHERE id = $1',
+      [resultId],
+    ),
+  );
+  return {
+    jobId: job.id,
+    doc: JSON.parse(await readFile(rows.rows[0]!.document_path, 'utf8')),
+  };
+}
+
+async function checkpoints(resortId: string, pointId: string) {
+  return db.withClient(async (c) => {
+    const { rows } = await c.query<{
+      valid_time: Date;
+      snow_depth_cm: number;
+      melted_out_at: Date | null;
+    }>(
+      `SELECT valid_time, snow_depth_cm, melted_out_at FROM state_checkpoints
+       WHERE resort_id = $1 AND point_id = $2 ORDER BY valid_time`,
+      [resortId, pointId],
+    );
+    return rows;
+  });
+}
+
+const LINE = /Temperature out of bound at beginning of iteration!/;
+
+describe('model recovery with a fake SNOWPACK', () => {
+  test('a point whose forecast cannot be modelled is reported, and the job completes', async () => {
+    const r = resort('recovery-forecast');
+    const plan: Plan = {
+      BASE: { cm: 30 },
+      SUMMIT: { cm: 30, fail: 'forecast', neutralFails: true },
+    };
+    await run(r, plan, 'initialize', '2026-01-10T06:00:00Z');
+    const { doc } = await run(r, plan, 'refresh', '2026-01-11T06:00:00Z');
+    assert.ok(doc);
+    const [base, summit] = doc.points;
+    assert.equal(base!.column!.state, 'present');
+    assert.equal(base!.met.length, 49);
+
+    assert.equal(summit!.column!.state, 'not_modelled');
+    assert.equal(summit!.column!.reason, 'model_diverged');
+    assert.match(summit!.column!.message!, LINE);
+    assert.equal(summit!.column!.snowDepthCm, null);
+    // The weather is still there; the modelled snow is not.
+    assert.equal(summit!.forcing.length, 49);
+    assert.equal(summit!.forcing[0]!.time, doc.window.from);
+    assert.deepEqual(summit!.met, []);
+    assert.deepEqual(summit!.profiles, []);
+    assert.deepEqual(summit!.files.runs, []);
+    assert.ok(summit!.files.runId);
+    assert.equal(summit!.state.snowDepthCm, 30);
+    // NEUTRAL stability was tried first.
+    assert.deepEqual(
+      doc.provenance.stabilityFallbacks!.map((f) => [f.pointId, f.from]),
+      [['summit', doc.window.from]],
+    );
+  });
+
+  test('a deep-column failure while advancing never leaves a point stuck', async () => {
+    const r = resort('recovery-advance');
+    const plan: Plan = {
+      BASE: { cm: 30 },
+      SUMMIT: { cm: 30, fail: 'always', neutralFails: true },
+    };
+    // The spin-up starts from bare ground, which the fake never fails.
+    await run(r, plan, 'initialize', '2026-01-10T06:00:00Z');
+    const first = await run(r, plan, 'refresh', '2026-01-11T06:00:00Z');
+    // The advance from 10 Jan failed with every setting, so it restarted
+    // from bare ground at the last hour before the failure and saved a state.
+    assert.deepEqual(
+      first.doc!.provenance.bareGroundRestarts!.map((b) => [
+        b.pointId,
+        b.scenario,
+        b.at,
+        b.snowDepthCm,
+        b.reason,
+      ]),
+      [['summit', 'natural', '2026-01-10T05:00:00.000Z', 30, 'model_diverged']],
+    );
+    assert.equal(first.doc!.points[1]!.column!.state, 'not_modelled');
+
+    const second = await run(r, plan, 'refresh', '2026-01-12T06:00:00Z');
+    const states = await checkpoints(r.id, 'summit');
+    assert.deepEqual(
+      states.map((s) => s.valid_time.toISOString()),
+      [
+        '2026-01-10T00:00:00.000Z',
+        '2026-01-11T00:00:00.000Z',
+        '2026-01-12T00:00:00.000Z',
+      ],
+    );
+    // The second refresh advanced from the first one's state.
+    assert.equal(
+      second.doc!.points[1]!.state.checkpointValidTime,
+      '2026-01-12T00:00:00.000Z',
+    );
+  });
+
+  test('a melt-out is carried from state to state and reported', async () => {
+    const r = resort('recovery-melt');
+    // The spin-up (26 Dec to 10 Jan) melts base from 10 cm to 2 cm, losing
+    // most of its water: it falls below 5 cm 5/8 of the way through.
+    await run(
+      r,
+      { BASE: { cm: 10, melt: true }, SUMMIT: { cm: 30 } },
+      'initialize',
+      '2026-01-10T06:00:00Z',
+    );
+    const [spun] = await checkpoints(r.id, 'base');
+    assert.equal(spun!.snow_depth_cm, 0, 'saved as bare ground');
+    assert.ok(spun!.melted_out_at);
+    const meltedOutAt = spun!.melted_out_at.toISOString();
+    assert.ok(meltedOutAt > '2025-12-31' && meltedOutAt < '2026-01-10');
+
+    const { doc } = await run(
+      r,
+      { BASE: { cm: 0 }, SUMMIT: { cm: 30 } },
+      'refresh',
+      '2026-01-11T06:00:00Z',
+    );
+    const advanced = await checkpoints(r.id, 'base');
+    assert.equal(advanced.at(-1)!.melted_out_at?.toISOString(), meltedOutAt);
+    assert.deepEqual(doc!.points[0]!.column, {
+      state: 'melted_out',
+      thresholdCm: 5,
+      snowDepthCm: 0,
+      maxSnowDepthCm: 0,
+      meltedOutAt,
+      reason: 'below_threshold',
+      message:
+        'modelled snow depth stayed below 5 cm in all 49 hours of the window (max 0 cm)',
+    });
+    assert.equal(doc!.points[1]!.column!.state, 'present');
+  });
+});

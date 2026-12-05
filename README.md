@@ -125,7 +125,7 @@ A result document holds, for each point:
 - `met`: SNOWPACK's hourly series, such as snow depth, SWE, surface temperature, energy fluxes, new snow and skier penetration;
 - `profiles`: layer stacks every 3 h, surface first, with density, temperature, liquid water, grain size, bond size, grain type and hand hardness.
 
-It also carries provenance (weather model and retrieval time, whether the weather was archived or forecast, SNOWPACK and service versions) and any data gaps.
+Each point also has `column`: whether the natural snowpack has a usable snow column (≥ 5 cm) over the window, `present`, `melted_out` or `not_modelled` (a managed result adds `managed.column`). A point that has melted out or that SNOWPACK cannot model never fails the job. It also carries provenance (weather model and retrieval time, whether the weather was archived or forecast, SNOWPACK and service versions) and any data gaps.
 
 A refresh is `managed` when the resort has observations for the season, unless the body says `"scenario": "natural"`. A managed result's points are the managed snowpack, and each carries `managed`: the natural depth for comparison, the grooming passes and machine snow applied, and what was done about each base-depth reading.
 
@@ -163,15 +163,15 @@ results/<resultId>.json                                             result docum
 
 Postgres tables (`migrations/`):
 
-| Table                    | Holds                                                                                                                                                  |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `jobs`                   | One row per requested job, with its idempotency key, status, lease and error.                                                                          |
-| `model_runs`             | One SNOWPACK execution: point, kind, window, versions and run directory.                                                                               |
-| `state_checkpoints`      | Saved state per point and valid time, with its lineage, its scenario (natural or managed) and, for managed states, a hash of the inputs that built it. |
-| `observations`           | Every observation received, append-only, with a revision per amendment.                                                                                |
-| `observation_batches`    | Each observations request: idempotency key, the `through` time stated, and the answer given.                                                           |
-| `base_depth_resolutions` | What the model did about one base-depth reading at one point.                                                                                          |
-| `results`                | Result documents.                                                                                                                                      |
+| Table                    | Holds                                                                                                                                                                                   |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jobs`                   | One row per requested job, with its idempotency key, status, lease and error.                                                                                                           |
+| `model_runs`             | One SNOWPACK execution: point, kind, window, versions and run directory.                                                                                                                |
+| `state_checkpoints`      | Saved state per point and valid time, with its lineage, its scenario (natural or managed), when its snow column melted out and, for managed states, a hash of the inputs that built it. |
+| `observations`           | Every observation received, append-only, with a revision per amendment.                                                                                                                 |
+| `observation_batches`    | Each observations request: idempotency key, the `through` time stated, and the answer given.                                                                                            |
+| `base_depth_resolutions` | What the model did about one base-depth reading at one point.                                                                                                                           |
+| `results`                | Result documents.                                                                                                                                                                       |
 
 ## Observations
 

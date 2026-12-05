@@ -5,6 +5,7 @@ import type { PoolClient } from 'pg';
 import type { Config } from '../config.ts';
 import {
   SCHEMA_VERSION,
+  type ManagedPoint,
   type PointResult,
   type ResultDocument,
 } from '../contract/v1.ts';
@@ -30,19 +31,58 @@ import type {
   ResortRegistry,
 } from '../resorts/registry.ts';
 import { addHours, spinupStart, startOfUtcDay } from '../season.ts';
+import {
+  columnFromMet,
+  meltedOutAt,
+  meltedThrough,
+  notModelledColumn,
+} from '../snowpack/column.ts';
 import { bareGroundSno } from '../snowpack/config.ts';
 import {
   findGaps,
-  runPoint,
+  joinRuns,
+  ModelDivergedError,
+  runPointResilient,
   type PointRunResult,
+  type ResilientRun,
   type RunKind,
 } from '../snowpack/point-run.ts';
 import type { OpenMeteoClient } from '../weather/open-meteo.ts';
-import { advanceManaged, type Checkpoint } from './managed.ts';
+import {
+  advanceManaged,
+  type Checkpoint,
+  type ManagedOutcome,
+} from './managed.ts';
 import { setProgress, type Job } from './queue.ts';
 
 // Profiles in the result are sampled every few hours over the forecast.
 export const PROFILE_INTERVAL_HOURS = 3;
+
+type RestartLog = NonNullable<
+  ResultDocument['provenance']['bareGroundRestarts']
+>;
+type FallbackLog = NonNullable<
+  ResultDocument['provenance']['stabilityFallbacks']
+>;
+// What a job did to keep its runs going, for provenance.
+interface RunLog {
+  restarts: RestartLog;
+  fallbacks: FallbackLog;
+}
+
+interface ManagedRunInputs {
+  groomingHourUtc: number | null;
+  techHours: ReadonlySet<string>;
+  techMmPerStep: number;
+}
+
+// A forecast run (or several joined) and the files of every run behind it.
+interface Forecast {
+  run: PointRunResult;
+  runs: RunFiles[];
+}
+
+const iso = (d: Date | null) => d?.toISOString() ?? null;
 
 export interface ModelDeps {
   config: Config;
@@ -102,20 +142,28 @@ export class SnowModel {
       if (!existing) {
         progress[point.id] = 'running';
         await setProgress(job.id, progress);
-        const run = await runPoint(this.#runDeps(), {
+        const run = await this.#runResilient(
+          job,
           resort,
           point,
-          from: start,
-          to: target,
-          initialSno: bareGroundSno(resort, point, start),
-          profileIntervalHours: null,
-        });
+          'spinup',
+          'natural',
+          undefined,
+          null,
+          {
+            from: start,
+            to: target,
+            initialSno: bareGroundSno(resort, point, start),
+            startDepthCm: 0,
+            profileIntervalHours: null,
+          },
+        );
         await this.#saveCheckpoint(
           job,
           resort,
           point,
           'spinup',
-          start,
+          run.startedAt,
           target,
           run,
           null,
@@ -131,10 +179,13 @@ export class SnowModel {
   async #refresh(job: Job, resort: Resort): Promise<string> {
     const target = startOfUtcDay(new Date(job.request.asOf));
     const end = addHours(target, job.request.horizonHours ?? 168);
+    const fromIso = target.toISOString();
+    const toIso = end.toISOString();
     const progress: Record<string, string> = { ...job.progress };
     const points: PointResult[] = [];
-    const forecastRuns: PointRunResult[] = [];
+    const retrievals: string[] = [];
     const gaps: ResultDocument['dataGaps'] = [];
+    const log: RunLog = { restarts: [], fallbacks: [] };
     const managed = job.request.scenario === 'managed';
     const groomingDefault = job.request.groomingDefault ?? 'none';
     const observations = managed
@@ -156,52 +207,122 @@ export class SnowModel {
           `no saved state for ${resort.id}/${point.id} in season ${job.season} at or before ${target.toISOString()} for config ${resort.configVersion}; initialize the season first`,
         );
       }
+      // A point SNOWPACK cannot model is reported as such (column.state
+      // 'not_modelled') and the other points still run.
+      let naturalFailure: ModelDivergedError | undefined;
       if (checkpoint.validTime < target) {
-        const advance = await runPoint(this.#runDeps(), {
-          resort,
-          point,
-          from: checkpoint.validTime,
-          to: target,
-          initialSno: await readFile(checkpoint.snoPath, 'utf8'),
-          profileIntervalHours: null,
-        });
-        checkpoint = await this.#saveCheckpoint(
-          job,
-          resort,
-          point,
-          'advance',
-          checkpoint.validTime,
-          target,
-          advance,
-          checkpoint,
-        );
+        try {
+          const advance = await this.#runResilient(
+            job,
+            resort,
+            point,
+            'advance',
+            'natural',
+            log,
+            checkpoint.id,
+            {
+              from: checkpoint.validTime,
+              to: target,
+              initialSno: await readFile(checkpoint.snoPath, 'utf8'),
+              startDepthCm: checkpoint.snowDepthCm,
+              profileIntervalHours: null,
+            },
+          );
+          checkpoint = await this.#saveCheckpoint(
+            job,
+            resort,
+            point,
+            'advance',
+            advance.startedAt,
+            target,
+            advance,
+            checkpoint,
+            undefined,
+            log,
+          );
+        } catch (err) {
+          if (!(err instanceof ModelDivergedError)) throw err;
+          naturalFailure = err;
+        }
       }
-      // The natural state is kept current either way. A managed refresh
-      // forecasts from the managed state instead, and reports the natural
-      // depth beside it.
+      // The natural state is kept current either way, and the natural column
+      // is reported on every result. A managed refresh forecasts from the
+      // managed state too, and reports that column beside it.
       const natural = checkpoint;
+      let naturalForecast: Forecast | undefined;
+      if (!naturalFailure) {
+        try {
+          naturalForecast = await this.#forecast(
+            job,
+            resort,
+            point,
+            'natural',
+            log,
+            natural,
+            target,
+            end,
+          );
+        } catch (err) {
+          if (!(err instanceof ModelDivergedError)) throw err;
+          naturalFailure = err;
+        }
+      }
+      const naturalColumn = naturalForecast
+        ? columnFromMet(naturalForecast.run.met, {
+            from: fromIso,
+            startDepthCm: natural.snowDepthCm,
+            meltedOutBefore: iso(natural.meltedOutAt),
+          })
+        : notModelledColumn(naturalFailure!.line, iso(natural.meltedOutAt));
+
+      let main = naturalForecast;
+      let mainFailure = naturalFailure;
+      let state: Checkpoint = natural;
       let applied: PointResult['managed'];
-      let prediction: SnowmakingPrediction | undefined;
-      let managedApplied:
-        | Omit<
-            NonNullable<PointResult['managed']>,
-            'naturalSnowDepthCm' | 'forecast'
-          >
-        | undefined;
       if (managed) {
-        const outcome = await advanceManaged(this.#managedHost(job, resort), {
+        const host = this.#managedHost(job, resort, log);
+        let outcome: ManagedOutcome | undefined;
+        let managedFailure: ModelDivergedError | undefined;
+        try {
+          outcome = await advanceManaged(host, {
+            resort,
+            point,
+            lineageId: natural.lineageId,
+            target,
+            observations,
+            groomingDefault,
+          });
+        } catch (err) {
+          if (!(err instanceof ModelDivergedError)) throw err;
+          managedFailure = err;
+        }
+        const today = groomingForDay(
           resort,
           point,
-          lineageId: natural.lineageId,
           target,
           observations,
           groomingDefault,
-        });
+        );
+        const todayBlock: ManagedPoint['forecast']['today'] = today
+          ? {
+              status: today.basis,
+              time: addHours(target, today.hourUtc).toISOString(),
+              observationKey: today.observationKey,
+              source: today.source,
+            }
+          : {
+              status: sawNoGroomer(resort, point, target, observations)
+                ? 'not_groomed'
+                : 'none',
+              time: null,
+              observationKey: null,
+              source: null,
+            };
         if (outcome) {
-          checkpoint = outcome.checkpoint;
-          managedApplied = outcome.applied;
+          state = outcome.checkpoint;
           // Snowmaking over the forecast, when asked for: the share of the
           // recent cold the resort used, applied to the cold hours ahead.
+          let prediction: SnowmakingPrediction | undefined;
           if (job.request.snowmakingForecast === 'predicted') {
             const ahead = await this.#deps.openMeteo.hourly(
               resort,
@@ -218,165 +339,164 @@ export class SnowModel {
                 outcome.checkpoint.snowDepthCm - natural.snowDepthCm,
             });
           }
-        }
-      }
-      // No snowmaking is assumed ahead of time. Grooming over the forecast
-      // follows the caller's default, on SNOWPACK's own nightly schedule.
-      const nightly =
-        managed && groomingDefault === 'nightly'
-          ? {
-              managed: {
-                groomingHourUtc: defaultGroomingHourUtc(resort, target),
-                techHours: new Set<string>(),
+          const predictedHours = new Set(prediction?.hours ?? []);
+          let managedForecast: Forecast | undefined;
+          try {
+            // The window starts at 00:00 UTC, so last night's grooming usually
+            // falls inside it. The first UTC day therefore runs on its own,
+            // with what was observed for it, and the rest runs on from where
+            // it ended, grooming on the caller's default.
+            const dayEnd = new Date(
+              Math.min(end.getTime(), addHours(target, 24).getTime()),
+            );
+            const first = await this.#forecast(
+              job,
+              resort,
+              point,
+              'managed',
+              log,
+              outcome.checkpoint,
+              target,
+              dayEnd,
+              {
+                groomingHourUtc: today?.hourUtc ?? null,
+                techHours: predictedHours,
                 techMmPerStep: TECH_MM_PER_STEP,
               },
-            }
-          : {};
-      const predictedHours = new Set(prediction?.hours ?? []);
-      let forecast: PointRunResult;
-      // Every SNOWPACK execution behind the forecast, in time order.
-      let runs: RunFiles[];
-      if (managedApplied) {
-        // The window starts at 00:00 UTC, so last night's grooming usually
-        // falls inside it. The first UTC day therefore runs on its own, with
-        // what was observed for it, and the rest runs on from where it ended.
-        const dayEnd = new Date(
-          Math.min(end.getTime(), addHours(target, 24).getTime()),
-        );
-        const today = groomingForDay(
-          resort,
-          point,
-          target,
-          observations,
-          groomingDefault,
-        );
-        const first = await runPoint(this.#runDeps(), {
-          resort,
-          point,
-          from: target,
-          to: dayEnd,
-          initialSno: await readFile(checkpoint.snoPath, 'utf8'),
-          profileIntervalHours: PROFILE_INTERVAL_HOURS,
-          managed: {
-            groomingHourUtc: today?.hourUtc ?? null,
-            techHours: predictedHours,
-            techMmPerStep: TECH_MM_PER_STEP,
-          },
-        });
-        await this.#recordRun(
-          job,
-          resort,
-          point,
-          'forecast',
-          target,
-          dayEnd,
-          first,
-          checkpoint.id,
-        );
-        forecast = first;
-        runs = [runFiles(first, target, dayEnd)];
-        if (dayEnd < end) {
-          const rest = await runPoint(this.#runDeps(), {
-            resort,
-            point,
-            from: dayEnd,
-            to: end,
-            initialSno: await readFile(first.outputSnoPath, 'utf8'),
-            profileIntervalHours: PROFILE_INTERVAL_HOURS,
-            managed: {
-              groomingHourUtc: nightly.managed?.groomingHourUtc ?? null,
-              techHours: predictedHours,
-              techMmPerStep: TECH_MM_PER_STEP,
-            },
-          });
-          await this.#recordRun(
-            job,
-            resort,
-            point,
-            'forecast',
-            dayEnd,
-            end,
-            rest,
-            checkpoint.id,
-          );
-          forecast = joinRuns(first, rest);
-          runs.push(runFiles(rest, dayEnd, end));
-        }
-        applied = {
-          naturalSnowDepthCm: natural.snowDepthCm,
-          ...managedApplied,
-          forecast: {
-            today: today
-              ? {
-                  status: today.basis,
-                  time: addHours(target, today.hourUtc).toISOString(),
-                  observationKey: today.observationKey,
-                  source: today.source,
-                }
-              : {
-                  status: sawNoGroomer(resort, point, target, observations)
-                    ? 'not_groomed'
-                    : 'none',
-                  time: null,
-                  observationKey: null,
-                  source: null,
+            );
+            managedForecast = first;
+            if (dayEnd < end) {
+              const rest = await this.#forecast(
+                job,
+                resort,
+                point,
+                'managed',
+                log,
+                {
+                  ...outcome.checkpoint,
+                  snoPath: first.run.outputSnoPath,
+                  snowDepthCm: first.run.met.at(-1)?.snowDepthCm ?? 0,
                 },
-            laterNights: groomingDefault,
-            snowmaking: snowmakingBlock(prediction),
-          },
+                dayEnd,
+                end,
+                {
+                  groomingHourUtc:
+                    groomingDefault === 'nightly'
+                      ? defaultGroomingHourUtc(resort, target)
+                      : null,
+                  techHours: predictedHours,
+                  techMmPerStep: TECH_MM_PER_STEP,
+                },
+              );
+              managedForecast = {
+                run: joinRuns(first.run, rest.run),
+                runs: [...first.runs, ...rest.runs],
+              };
+            }
+          } catch (err) {
+            if (!(err instanceof ModelDivergedError)) throw err;
+            managedFailure = err;
+            managedForecast = undefined;
+          }
+          applied = {
+            column: managedForecast
+              ? columnFromMet(managedForecast.run.met, {
+                  from: fromIso,
+                  startDepthCm: outcome.checkpoint.snowDepthCm,
+                  meltedOutBefore: iso(outcome.checkpoint.meltedOutAt),
+                })
+              : notModelledColumn(
+                  managedFailure!.line,
+                  iso(outcome.checkpoint.meltedOutAt),
+                ),
+            naturalSnowDepthCm: natural.snowDepthCm,
+            ...outcome.applied,
+            forecast: {
+              today: todayBlock,
+              laterNights: groomingDefault,
+              snowmaking: snowmakingBlock(prediction),
+            },
+          };
+          main = managedForecast;
+          mainFailure = managedFailure;
+        } else if (managedFailure) {
+          // The managed chain itself could not be modelled, so nothing it
+          // would have applied is known.
+          const start = await host.startCheckpoint(point);
+          applied = {
+            column: notModelledColumn(managedFailure.line, null),
+            naturalSnowDepthCm: natural.snowDepthCm,
+            appliedFrom: (start?.validTime ?? target).toISOString(),
+            groomedNights: [],
+            technicalSnow: [],
+            baseDepth: [],
+            forecast: {
+              today: todayBlock,
+              laterNights: groomingDefault,
+              snowmaking: snowmakingBlock(undefined),
+            },
+          };
+          main = undefined;
+          mainFailure = managedFailure;
+        }
+        // With no managed chain to build on (no spin-up start), the point
+        // forecasts the natural snowpack, as before observations existed.
+      }
+
+      let forcing: PointResult['forcing'];
+      let files: PointResult['files'];
+      if (main) {
+        forcing = main.run.forcing;
+        for (const g of main.run.gaps) gaps.push({ pointId: point.id, ...g });
+        retrievals.push(main.run.weather.retrievedAt);
+        files = {
+          runId: main.runs[0]!.runId,
+          names: main.runs[0]!.names,
+          runs: main.runs,
         };
       } else {
-        forecast = await runPoint(this.#runDeps(), {
+        // Not modelled: the weather over the window is still reported.
+        const weather = await this.#deps.openMeteo.hourly(
           resort,
           point,
-          from: target,
-          to: end,
-          initialSno: await readFile(checkpoint.snoPath, 'utf8'),
-          profileIntervalHours: PROFILE_INTERVAL_HOURS,
-        });
-        await this.#recordRun(
-          job,
-          resort,
-          point,
-          'forecast',
           target,
           end,
-          forecast,
-          checkpoint.id,
         );
-        runs = [runFiles(forecast, target, end)];
+        forcing = weather.hours.filter(
+          (h) => h.time >= fromIso && h.time <= toIso,
+        );
+        for (const g of findGaps(forcing))
+          gaps.push({ pointId: point.id, ...g });
+        retrievals.push(weather.retrievedAt);
+        const failed = mainFailure!.partial;
+        files = {
+          runId: failed.runId,
+          names: ['io.ini', ...failed.files.map((f) => `output/${f}`)],
+          runs: [],
+        };
       }
-      forecastRuns.push(forecast);
-      for (const g of forecast.gaps) gaps.push({ pointId: point.id, ...g });
-      const fromIso = target.toISOString();
-      const toIso = end.toISOString();
       points.push({
         id: point.id,
         elevationM: point.elevationM,
         state: {
-          lineageId: checkpoint.lineageId,
-          checkpointValidTime: checkpoint.validTime.toISOString(),
-          snowDepthCm: checkpoint.snowDepthCm,
+          lineageId: state.lineageId,
+          checkpointValidTime: state.validTime.toISOString(),
+          snowDepthCm: state.snowDepthCm,
         },
-        forcing: forecast.forcing,
-        met: forecast.met,
-        profiles: forecast.profiles.filter(
+        forcing,
+        met: main?.run.met ?? [],
+        profiles: (main?.run.profiles ?? []).filter(
           (p) => p.time >= fromIso && p.time <= toIso,
         ),
-        files: {
-          runId: runs[0]!.runId,
-          names: runs[0]!.names,
-          runs,
-        },
+        files,
+        column: naturalColumn,
         ...(applied ? { managed: applied } : {}),
       });
       progress[point.id] = 'complete';
       await setProgress(job.id, progress);
     }
 
-    const retrievedAt =
-      forecastRuns.map((r) => r.weather.retrievedAt).sort()[0] ??
-      new Date().toISOString();
+    const retrievedAt = retrievals.sort()[0] ?? new Date().toISOString();
     const document: ResultDocument = {
       schemaVersion: SCHEMA_VERSION,
       id: randomUUID(),
@@ -384,7 +504,7 @@ export class SnowModel {
       resort: { id: resort.id, configVersion: resort.configVersion },
       season: job.season,
       asOf: job.request.asOf,
-      window: { from: target.toISOString(), to: end.toISOString() },
+      window: { from: fromIso, to: toIso },
       generatedAt: new Date().toISOString(),
       scenario: managed ? 'managed' : 'natural',
       provenance: {
@@ -392,9 +512,9 @@ export class SnowModel {
         weatherModel: resort.weather.model,
         weatherRetrievedAt: retrievedAt,
         weatherKind:
-          end.toISOString() <= retrievedAt
+          toIso <= retrievedAt
             ? 'archived'
-            : target.toISOString() >= retrievedAt
+            : fromIso >= retrievedAt
               ? 'forecast'
               : 'mixed',
         snowpackVersion: this.#deps.snowpackVersion,
@@ -406,6 +526,8 @@ export class SnowModel {
               managedRulesVersion: MANAGED_RULES_VERSION,
             }
           : {}),
+        bareGroundRestarts: uniqueRestarts(log.restarts),
+        stabilityFallbacks: uniqueFallbacks(log.fallbacks),
       },
       points,
       dataGaps: gaps,
@@ -424,6 +546,125 @@ export class SnowModel {
     return document.id;
   }
 
+  // A forecast from a copy of a saved state, never saved. Every SNOWPACK
+  // execution behind it is recorded and listed, in time order.
+  async #forecast(
+    job: Job,
+    resort: Resort,
+    point: ModelPoint,
+    scenario: 'natural' | 'managed',
+    log: RunLog,
+    from: Checkpoint,
+    start: Date,
+    end: Date,
+    managed?: ManagedRunInputs,
+  ): Promise<Forecast> {
+    const run = await this.#runResilient(
+      job,
+      resort,
+      point,
+      'forecast',
+      scenario,
+      log,
+      from.id,
+      {
+        from: start,
+        to: end,
+        initialSno: await readFile(from.snoPath, 'utf8'),
+        startDepthCm: from.snowDepthCm,
+        profileIntervalHours: PROFILE_INTERVAL_HOURS,
+        ...(managed ? { managed } : {}),
+      },
+    );
+    await this.#recordRun(
+      job,
+      resort,
+      point,
+      'forecast',
+      run.startedAt,
+      end,
+      run,
+      from.id,
+    );
+    return {
+      run,
+      runs: [
+        ...run.failedRuns.map((f) => runFiles(f.run, f.from, f.to)),
+        runFiles(run, run.startedAt, end),
+      ],
+    };
+  }
+
+  // runPointResilient, recording every run that failed (including, when the
+  // point cannot be modelled, the one it gave up on) and logging its restarts
+  // and fallbacks. Runs that save state never give up: on a column too deep
+  // to drop they fall back to NEUTRAL stability and then to bare ground, so a
+  // lineage is never stuck on hours that always fail.
+  async #runResilient(
+    job: Job,
+    resort: Resort,
+    point: ModelPoint,
+    kind: RunKind,
+    scenario: 'natural' | 'managed',
+    log: RunLog | undefined,
+    inputCheckpointId: string | null,
+    opts: {
+      from: Date;
+      to: Date;
+      initialSno: string;
+      startDepthCm: number;
+      profileIntervalHours: number | null;
+      managed?: ManagedRunInputs;
+    },
+  ): Promise<ResilientRun> {
+    const record = async (
+      failed: Array<{ run: PointRunResult; from: Date; to: Date }>,
+      restarts: ResilientRun['restarts'],
+      fallbacks: ResilientRun['fallbacks'],
+    ) => {
+      for (const f of failed)
+        await this.#recordRun(
+          job,
+          resort,
+          point,
+          kind,
+          f.from,
+          f.to,
+          f.run,
+          inputCheckpointId,
+        );
+      log?.restarts.push(
+        ...restarts.map((r) => ({ pointId: point.id, scenario, ...r })),
+      );
+      log?.fallbacks.push(
+        ...fallbacks.map((f) => ({ pointId: point.id, scenario, ...f })),
+      );
+    };
+    try {
+      const run = await runPointResilient(this.#runDeps(), {
+        resort,
+        point,
+        ...opts,
+        onDeepFailure: kind === 'forecast' ? 'throw' : 'bare_ground',
+      });
+      await record(run.failedRuns, run.restarts, run.fallbacks);
+      return run;
+    } catch (err) {
+      if (err instanceof ModelDivergedError) {
+        const from = err.startedAt ?? opts.from;
+        await record(
+          [
+            ...err.failedRuns,
+            { run: err.partial, from, to: err.failedAt ?? opts.to },
+          ],
+          err.restarts,
+          err.fallbacks,
+        );
+      }
+      throw err;
+    }
+  }
+
   #runDeps() {
     return {
       config: this.#deps.config,
@@ -434,7 +675,7 @@ export class SnowModel {
 
   // What the managed chain needs from this model: where a lineage starts,
   // how to run one day, and how to save the state it ends in.
-  #managedHost(job: Job, resort: Resort) {
+  #managedHost(job: Job, resort: Resort, log: RunLog) {
     return {
       startCheckpoint: async (point: ModelPoint) => {
         const latest = await this.#latestCheckpoint(
@@ -446,7 +687,7 @@ export class SnowModel {
         if (!latest) return undefined;
         return withClient(async (c) => {
           const { rows } = await c.query(
-            `SELECT id, lineage_id, valid_time, sno_path, snow_depth_cm
+            `SELECT id, lineage_id, valid_time, sno_path, snow_depth_cm, melted_out_at
              FROM state_checkpoints
              WHERE lineage_id = $1 AND point_id = $2 AND scenario = 'natural'
              ORDER BY valid_time ASC, created_at ASC LIMIT 1`,
@@ -460,20 +701,29 @@ export class SnowModel {
         from: Date,
         initialSno: string,
         plan: { grooming: { hourUtc: number } | null; techHours: string[] },
+        startDepthCm: number,
       ) =>
-        runPoint(this.#runDeps(), {
+        this.#runResilient(
+          job,
           resort,
           point,
-          from,
-          to: addHours(from, 24),
-          initialSno,
-          profileIntervalHours: null,
-          managed: {
-            groomingHourUtc: plan.grooming?.hourUtc ?? null,
-            techHours: new Set(plan.techHours),
-            techMmPerStep: TECH_MM_PER_STEP,
+          'advance',
+          'managed',
+          log,
+          null,
+          {
+            from,
+            to: addHours(from, 24),
+            initialSno,
+            startDepthCm,
+            profileIntervalHours: null,
+            managed: {
+              groomingHourUtc: plan.grooming?.hourUtc ?? null,
+              techHours: new Set(plan.techHours),
+              techMmPerStep: TECH_MM_PER_STEP,
+            },
           },
-        }),
+        ),
       saveManaged: (
         point: ModelPoint,
         from: Date,
@@ -495,6 +745,7 @@ export class SnowModel {
             scenario: 'managed',
             inputsHash,
           },
+          log,
         ),
       weather: async (point: ModelPoint, from: Date, to: Date) =>
         (await this.#deps.openMeteo.hourly(resort, point, from, to)).hours,
@@ -511,7 +762,7 @@ export class SnowModel {
   ): Promise<Checkpoint | undefined> {
     return withClient(async (c) => {
       const { rows } = await c.query(
-        `SELECT sc.id, sc.lineage_id, sc.valid_time, sc.sno_path, sc.snow_depth_cm
+        `SELECT sc.id, sc.lineage_id, sc.valid_time, sc.sno_path, sc.snow_depth_cm, sc.melted_out_at
          FROM state_checkpoints sc
          WHERE sc.point_id = $3 AND sc.valid_time <= $5 AND sc.scenario = 'natural'
            AND sc.lineage_id = (
@@ -539,7 +790,7 @@ export class SnowModel {
   ): Promise<Checkpoint | undefined> {
     return withClient(async (c) => {
       const { rows } = await c.query(
-        `SELECT sc.id, sc.lineage_id, sc.valid_time, sc.sno_path, sc.snow_depth_cm
+        `SELECT sc.id, sc.lineage_id, sc.valid_time, sc.sno_path, sc.snow_depth_cm, sc.melted_out_at
          FROM state_checkpoints sc JOIN model_runs mr ON mr.id = sc.produced_by_run_id
          WHERE mr.job_id = $1 AND sc.resort_id = $2 AND sc.point_id = $3 AND sc.valid_time = $4`,
         [job.id, resort.id, point.id, validTime],
@@ -563,6 +814,7 @@ export class SnowModel {
       scenario: 'natural',
       inputsHash: null,
     },
+    log?: RunLog,
   ): Promise<Checkpoint> {
     const lineageId = input?.lineageId ?? job.id;
     const dir = join(
@@ -577,8 +829,26 @@ export class SnowModel {
       dir,
       `${to.toISOString().replace(/[:]/g, '')}.${run.runId}.sno`,
     );
-    await copyFile(run.outputSnoPath, snoPath);
-    const snowDepthCm = run.met.at(-1)?.snowDepthCm ?? 0;
+    // A column that melted through the threshold during the run is saved as
+    // bare ground: the next run starts clean and builds a new column from the
+    // next snowfall, instead of carrying a few degenerate centimetres on.
+    const endDepthCm = run.met.at(-1)?.snowDepthCm ?? 0;
+    const drop = meltedThrough(run.met);
+    if (drop) {
+      await writeFile(snoPath, bareGroundSno(resort, point, to));
+      log?.restarts.push({
+        pointId: point.id,
+        scenario: chain.scenario,
+        at: to.toISOString(),
+        snowDepthCm: endDepthCm,
+        reason: 'below_threshold',
+        message: null,
+      });
+    } else {
+      await copyFile(run.outputSnoPath, snoPath);
+    }
+    const snowDepthCm = drop ? 0 : endDepthCm;
+    const meltedOut = meltedOutAt(run.met, iso(input?.meltedOutAt ?? null));
     const id = randomUUID();
     await withTransaction(async (c) => {
       await this.#insertRun(
@@ -595,8 +865,8 @@ export class SnowModel {
       await c.query(
         `INSERT INTO state_checkpoints
            (id, lineage_id, resort_id, point_id, season, valid_time, sno_path, produced_by_run_id,
-            resort_config_version, snow_depth_cm, scenario, inputs_hash)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+            resort_config_version, snow_depth_cm, scenario, inputs_hash, melted_out_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
         [
           id,
           lineageId,
@@ -610,10 +880,18 @@ export class SnowModel {
           snowDepthCm,
           chain.scenario,
           chain.inputsHash,
+          meltedOut,
         ],
       );
     });
-    return { id, lineageId, validTime: to, snoPath, snowDepthCm };
+    return {
+      id,
+      lineageId,
+      validTime: to,
+      snoPath,
+      snowDepthCm,
+      meltedOutAt: meltedOut ? new Date(meltedOut) : null,
+    };
   }
 
   async #recordRun(
@@ -726,28 +1004,25 @@ function runFiles(run: PointRunResult, from: Date, to: Date): RunFiles {
   };
 }
 
-// Two back-to-back runs of one point as one: the second starts at the hour
-// the first ended on, so that hour is kept once.
-function joinRuns(a: PointRunResult, b: PointRunResult): PointRunResult {
-  const after = <T extends { time: string }>(rows: T[], last?: T): T[] =>
-    last ? rows.filter((r) => r.time > last.time) : rows;
-  const forcing = [...a.forcing, ...after(b.forcing, a.forcing.at(-1))];
-  return {
-    ...a,
-    forcing,
-    met: [...a.met, ...after(b.met, a.met.at(-1))],
-    profiles: [...a.profiles, ...after(b.profiles, a.profiles.at(-1))],
-    gaps: findGaps(forcing),
-    weather: {
-      ...a.weather,
-      retrievedAt:
-        a.weather.retrievedAt < b.weather.retrievedAt
-          ? a.weather.retrievedAt
-          : b.weather.retrievedAt,
-    },
-    outputSnoPath: b.outputSnoPath,
-    durationMs: a.durationMs + b.durationMs,
-  };
+// One restart per point, scenario, time and reason: the managed chain's
+// trial runs can repeat a day.
+function uniqueFallbacks(log: FallbackLog): FallbackLog {
+  const seen = new Map<string, FallbackLog[number]>();
+  for (const f of log)
+    seen.set(`${f.pointId}|${f.scenario}|${f.from}|${f.to}`, f);
+  return [...seen.values()].sort(
+    (a, b) =>
+      a.from.localeCompare(b.from) || a.pointId.localeCompare(b.pointId),
+  );
+}
+
+function uniqueRestarts(log: RestartLog): RestartLog {
+  const seen = new Map<string, RestartLog[number]>();
+  for (const r of log)
+    seen.set(`${r.pointId}|${r.scenario}|${r.at}|${r.reason}`, r);
+  return [...seen.values()].sort(
+    (a, b) => a.at.localeCompare(b.at) || a.pointId.localeCompare(b.pointId),
+  );
 }
 
 function toCheckpoint(r: {
@@ -756,6 +1031,7 @@ function toCheckpoint(r: {
   valid_time: Date;
   sno_path: string;
   snow_depth_cm: number;
+  melted_out_at: Date | null;
 }): Checkpoint {
   return {
     id: r.id,
@@ -763,5 +1039,6 @@ function toCheckpoint(r: {
     validTime: r.valid_time,
     snoPath: r.sno_path,
     snowDepthCm: r.snow_depth_cm,
+    meltedOutAt: r.melted_out_at,
   };
 }

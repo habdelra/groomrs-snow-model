@@ -21,6 +21,9 @@ export interface IniParams {
   outputDir: string;
   // null disables profile output (past-weather runs only need the state).
   profileIntervalHours: number | null;
+  // Replaces the template's ATMOSPHERIC_STABILITY for this run only: the
+  // fallback for a run whose computation failed on a deep column.
+  stability?: 'NEUTRAL';
   // Managed-snow inputs for this run. Left out, the run is natural snow and
   // the rendered ini is exactly the template.
   managed?: ManagedIni;
@@ -84,7 +87,13 @@ export function renderIni(template: string, p: IniParams): string {
     if (v === undefined) throw new Error(`unknown ini placeholder ${key}`);
     return v;
   });
-  return p.managed ? managedIni(ini, p.managed) : ini;
+  const stable = p.stability
+    ? ini.replace(
+        /^ATMOSPHERIC_STABILITY = .*$/m,
+        `ATMOSPHERIC_STABILITY = ${p.stability}`,
+      )
+    : ini;
+  return p.managed ? managedIni(stable, p.managed) : stable;
 }
 
 // SMET timestamps are written without seconds' fraction or zone (tz = 0).
