@@ -12,6 +12,8 @@ import {
   MAX_TECH_HOURS_PER_DAY,
   observedTechHours,
   predictSnowmaking,
+  SNOWMAKING_NIGHT_END_LOCAL_HOUR,
+  DEFAULT_GROOMING_LOCAL_HOUR,
   precipitatingHours,
   snowmakingNight,
   SNOWMAKING_MAX_WET_BULB_C,
@@ -362,9 +364,9 @@ test('snowmaking ahead follows the share of recent cold the resort used', () => 
   // 40 cold hours in the last days, snow made in 10 of them: a quarter.
   const pastCold = coldHours('2026-01-13T00:00:00.000Z', 40);
   const pastMachineSnow = new Set([...pastCold.keys()].slice(0, 10));
-  // The night of the 16th has 12 cold hours, the night of the 17th 4.
+  // The night of the 16th has 8 cold hours, the night of the 17th 4.
   const futureCold = new Map([
-    ...coldHours('2026-01-16T18:00:00.000Z', 12),
+    ...coldHours('2026-01-16T18:00:00.000Z', 8),
     ...coldHours('2026-01-17T20:00:00.000Z', 4),
   ]);
   const p = predictSnowmaking({
@@ -378,8 +380,8 @@ test('snowmaking ahead follows the share of recent cold the resort used', () => 
   assert.equal(p.utilisation, 0.25);
   assert.equal(p.recentColdHours, 40);
   assert.equal(p.recentMachineSnowHours, 10);
-  // A quarter of 12 cold hours on the first night, a quarter of 4 on the next.
-  assert.equal(p.hours.filter((h) => nightOf(h) === '2026-01-16').length, 3);
+  // A quarter of 8 cold hours on the first night, a quarter of 4 on the next.
+  assert.equal(p.hours.filter((h) => nightOf(h) === '2026-01-16').length, 2);
   assert.equal(p.hours.filter((h) => nightOf(h) === '2026-01-17').length, 1);
   // Every predicted hour is one of the cold hours ahead.
   assert.ok(p.hours.every((h) => futureCold.has(h)));
@@ -389,7 +391,7 @@ test('predicted hours are scaled by what a recent hour left on the ground', () =
   const target = new Date('2026-01-16T00:00:00Z');
   const pastCold = coldHours('2026-01-13T00:00:00.000Z', 40);
   const pastMachineSnow = new Set([...pastCold.keys()].slice(0, 20));
-  // Half of 12 cold hours a night for four nights: 24 hours unscaled.
+  // Half of each night's 10 hours (18:00-04:00) for four nights: 20 unscaled.
   const futureCold = new Map([
     ...coldHours('2026-01-16T18:00:00.000Z', 12),
     ...coldHours('2026-01-17T18:00:00.000Z', 12),
@@ -403,12 +405,12 @@ test('predicted hours are scaled by what a recent hour left on the ground', () =
     futureCold,
     timeZone: 'UTC',
   };
-  assert.equal(predictSnowmaking(opts).hours.length, 24);
+  assert.equal(predictSnowmaking(opts).hours.length, 20);
   // 20 recent hours left 15 cm: 0.75 cm an hour, a quarter of what a cold
   // hour makes, so a quarter of the hours. Fractions carry between nights.
   const scaled = predictSnowmaking({ ...opts, machineSnowDepthCm: 15 });
   assert.equal(scaled.depthPerHourCm, 0.75);
-  assert.equal(scaled.hours.length, 6);
+  assert.equal(scaled.hours.length, 5);
   // Machine snow that melted away still leaves a little ahead, never none.
   const melted = predictSnowmaking({ ...opts, machineSnowDepthCm: -3 });
   assert.equal(melted.depthPerHourCm, 0);
@@ -434,28 +436,49 @@ test('predicted snowmaking runs only at night, resort time', () => {
   });
   assert.ok(p.hours.length > 0);
   for (const h of p.hours) {
-    // Denver is UTC-7 in December: 18:00-06:00 local is 01:00-13:00 UTC.
+    // Denver is UTC-7 in December: 18:00-04:00 local is 01:00-11:00 UTC.
     const local = (new Date(h).getUTCHours() + 24 - 7) % 24;
-    assert.ok(local >= 18 || local < 6, `${h} is ${local}:00 in Denver`);
+    assert.ok(local >= 18 || local < 4, `${h} is ${local}:00 in Denver`);
   }
 });
 
-test('predicted snowmaking skips hours the forecast already snows in', () => {
+test('predicted snowmaking stays off a storm and the hours after it', () => {
   const target = new Date('2026-01-16T00:00:00Z');
   const pastCold = coldHours('2026-01-13T00:00:00.000Z', 40);
-  const futureCold = coldHours('2026-01-16T18:00:00.000Z', 12);
-  const precipitating = new Set([...futureCold.keys()].slice(0, 10));
-  const p = predictSnowmaking({
+  const opts = {
     target,
     pastCold,
     pastMachineSnow: new Set(pastCold.keys()),
-    futureCold,
+    futureCold: coldHours('2026-01-16T18:00:00.000Z', 10),
     timeZone: 'UTC',
-    precipitating,
+  };
+  // A storm over more than 12 hours before the night leaves it free: a 0.6
+  // share of 10 hours.
+  const early = predictSnowmaking({
+    ...opts,
+    precipitating: new Set(['2026-01-16T05:00:00.000Z']),
   });
-  // A 0.6 share of the 2 dry hours.
-  assert.equal(p.hours.length, 1);
-  assert.ok(p.hours.every((h) => !precipitating.has(h)));
+  assert.equal(early.hours.length, 6);
+  // A storm until 08:00 keeps the guns off until 20:00: 0.6 of 21:00-03:00.
+  const late = predictSnowmaking({
+    ...opts,
+    precipitating: new Set([
+      '2026-01-16T07:00:00.000Z',
+      '2026-01-16T08:00:00.000Z',
+    ]),
+  });
+  assert.equal(late.hours.length, 4);
+  assert.ok(late.hours.every((h) => h >= '2026-01-16T21:00:00.000Z'));
+  // Snow early in the night: nothing after it that night.
+  const during = predictSnowmaking({
+    ...opts,
+    precipitating: new Set(['2026-01-16T19:00:00.000Z']),
+  });
+  assert.ok(during.hours.every((h) => h < '2026-01-16T19:00:00.000Z'));
+});
+
+test('the snowmaking night ends at the assumed grooming pass', () => {
+  assert.equal(SNOWMAKING_NIGHT_END_LOCAL_HOUR, DEFAULT_GROOMING_LOCAL_HOUR);
 });
 
 test('a night belongs to its evening, resort time', () => {
@@ -467,12 +490,20 @@ test('a night belongs to its evening, resort time', () => {
     snowmakingNight('2026-12-05T18:00:00.000Z', 'UTC'),
     '2026-12-05',
   );
-  assert.equal(snowmakingNight('2026-12-05T06:00:00.000Z', 'UTC'), null);
-  assert.equal(snowmakingNight('2026-12-05T12:00:00.000Z', 'UTC'), null);
-  // 05:00 in Denver (12:00 UTC) is the end of the night of the 4th.
   assert.equal(
-    snowmakingNight('2026-12-05T12:00:00.000Z', 'America/Denver'),
+    snowmakingNight('2026-12-05T03:00:00.000Z', 'UTC'),
     '2026-12-04',
+  );
+  assert.equal(snowmakingNight('2026-12-05T04:00:00.000Z', 'UTC'), null);
+  assert.equal(snowmakingNight('2026-12-05T12:00:00.000Z', 'UTC'), null);
+  // 03:00 in Denver (10:00 UTC) ends the night of the 4th; 04:00 is morning.
+  assert.equal(
+    snowmakingNight('2026-12-05T10:00:00.000Z', 'America/Denver'),
+    '2026-12-04',
+  );
+  assert.equal(
+    snowmakingNight('2026-12-05T11:00:00.000Z', 'America/Denver'),
+    null,
   );
   assert.equal(
     snowmakingNight('2026-12-05T15:00:00.000Z', 'America/Denver'),
@@ -540,7 +571,7 @@ test('predicted snowmaking never uses more than the share guns can run', () => {
     target,
     pastCold,
     pastMachineSnow: new Set(pastCold.keys()),
-    // Two whole nights of 12 cold hours each.
+    // Two whole nights of cold hours: 10 each from 18:00 to 04:00.
     futureCold: new Map([
       ...coldHours('2026-01-16T18:00:00.000Z', 12),
       ...coldHours('2026-01-17T18:00:00.000Z', 12),
@@ -548,5 +579,5 @@ test('predicted snowmaking never uses more than the share guns can run', () => {
     timeZone: 'UTC',
   });
   assert.equal(p.utilisation, 0.6);
-  assert.equal(p.hours.length, 14);
+  assert.equal(p.hours.length, 12);
 });
