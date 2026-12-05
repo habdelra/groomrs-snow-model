@@ -12,6 +12,9 @@ import {
   chooseHoursToRemove,
   dayIso,
   groomingForDay,
+  baseDepthWeatherError,
+  inSnowmakingSeason,
+  type SnowmakingSeason,
   observedTechHours,
   sightedHours,
   snowmakingHours,
@@ -87,8 +90,12 @@ interface Resolution {
   addHours: string[];
   removeHours: string[];
   residualCm: number;
+  readAs: ManagedPoint['baseDepth'][number]['readAs'];
+  readAsReason: ManagedPoint['baseDepth'][number]['readAsReason'];
   note: string | null;
 }
+
+type WeatherErrorReason = NonNullable<Resolution['readAsReason']>;
 
 export interface ManagedOutcome {
   checkpoint: Checkpoint;
@@ -115,6 +122,7 @@ export async function advanceManaged(
     target: Date;
     observations: StoredObservation[];
     groomingDefault: 'none' | 'nightly';
+    snowmakingSeason?: SnowmakingSeason;
   },
 ): Promise<ManagedOutcome | undefined> {
   const { resort, point, lineageId, target, observations } = opts;
@@ -129,6 +137,12 @@ export async function advanceManaged(
 
   const weather = days > 0 ? await host.weather(point, t0, target) : [];
   const cold = snowmakingHours(weather);
+  const season = opts.snowmakingSeason;
+  const tz = resort.location.timezone;
+  // Base depth adds machine snow only in cold hours inside the season.
+  const seasonCold = new Map(
+    [...cold].filter(([iso]) => inSnowmakingSeason(iso, season, tz)),
+  );
   const sighted = sightedHours(resort, point, observations);
   const observedTech = observedTechHours(resort, point, observations, cold);
   // Every machine-snow hour currently planned. Resolutions add to and take
@@ -279,8 +293,17 @@ export async function advanceManaged(
     };
 
     const before = await stateAt(dayCount, tech);
+    // A gap above the model reads as machine snow only when snowmaking is
+    // plausible on the reading's own day (see baseDepthWeatherError).
+    const noMachineSnow = baseDepthWeatherError({
+      readingAt: obs.validFrom,
+      compareAt,
+      season,
+      timeZone: tz,
+      weather,
+    });
     const basisHash = createHash('sha256')
-      .update(`${before.hash}|${obs.id}`)
+      .update(`${before.hash}|${obs.id}|${JSON.stringify(season ?? null)}`)
       .digest('hex')
       .slice(0, 24);
     let resolution = await loadResolution(
@@ -298,7 +321,8 @@ export async function advanceManaged(
         removalWindow,
         modelledBeforeCm: before.checkpoint.snowDepthCm,
         tech,
-        cold,
+        cold: seasonCold,
+        noMachineSnow,
         sighted,
         depthWith: async (hours) =>
           (await stateAt(dayCount, hours)).checkpoint.snowDepthCm,
@@ -367,6 +391,8 @@ export async function advanceManaged(
         addedHours: r.addHours.length,
         removedHours: r.removeHours.length,
         residualCm: r.residualCm,
+        readAs: r.readAs,
+        readAsReason: r.readAsReason,
         note: r.note,
       })),
     },
@@ -389,6 +415,8 @@ async function resolve(a: {
   tech: Set<string>;
   cold: Map<string, number>;
   sighted: Set<string>;
+  // Set when a gap above the model must not be read as machine snow.
+  noMachineSnow: WeatherErrorReason | null;
   depthWith: (hours: Set<string>) => Promise<number>;
 }): Promise<Resolution> {
   const gap = a.reportedCm - a.modelledBeforeCm;
@@ -401,12 +429,21 @@ async function resolve(a: {
     addHours: [],
     removeHours: [],
     residualCm: round1(gap),
+    readAs: 'within_tolerance',
+    readAsReason: null,
     note: null,
   };
   if (Math.abs(gap) <= BASE_DEPTH_TOLERANCE_CM) return base;
 
   const want = BASE_DEPTH_GAIN * gap;
   const adding = want > 0;
+  if (adding && a.noMachineSnow)
+    return {
+      ...base,
+      readAs: 'weather_error',
+      readAsReason: a.noMachineSnow,
+      note: WEATHER_ERROR_NOTES[a.noMachineSnow],
+    };
   let count = Math.max(1, Math.round(Math.abs(want) / TECH_CM_PER_HOUR_GUESS));
   let best: { hours: string[]; depth: number } | null = null;
   let note: string | null = null;
@@ -449,9 +486,16 @@ async function resolve(a: {
         : count * 2;
     count = next;
   }
-  if (!best) return { ...base, note };
+  if (!best)
+    return {
+      ...base,
+      readAs: 'weather_error',
+      readAsReason: adding ? 'no_cold_hours' : 'no_machine_snow_to_take_back',
+      note,
+    };
   return {
     ...base,
+    readAs: 'machine_snow',
     modelledAfterCm: round1(best.depth),
     addHours: adding ? best.hours : [],
     removeHours: adding ? [] : best.hours,
@@ -459,6 +503,17 @@ async function resolve(a: {
     note,
   };
 }
+
+const WEATHER_ERROR_NOTES: Record<WeatherErrorReason, string> = {
+  no_snowmaking:
+    'the resort makes no snow, so the gap is left as a weather error',
+  outside_snowmaking_season:
+    "outside the resort's snowmaking season, so the gap is left as a weather error",
+  after_storm:
+    'a storm just before the reading may have been under-called, so the gap is left as a weather error',
+  no_cold_hours: 'no hours cold enough to make snow in the window',
+  no_machine_snow_to_take_back: 'no machine snow in the window to take back',
+};
 
 async function loadResolution(
   lineageId: string,

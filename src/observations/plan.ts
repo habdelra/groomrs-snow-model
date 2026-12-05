@@ -12,7 +12,7 @@ import type { StoredObservation } from './store.ts';
 // produces, so states built under older rules are not reused.
 // managed/2: a day that melts the column through COLUMN_THRESHOLD_CM is saved
 // as bare ground, and a day that fails on thin snow restarts from bare ground.
-export const MANAGED_RULES_VERSION = 'managed/2';
+export const MANAGED_RULES_VERSION = 'managed/3';
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -47,6 +47,10 @@ export const BASE_DEPTH_GAIN = 0.5;
 export const BASE_DEPTH_TOLERANCE_CM = 5;
 // How far back machine snow may be placed to explain a reading.
 export const BASE_DEPTH_WINDOW_DAYS = 14;
+// A gap found within this many hours after this much precipitation (mm of
+// water) is read as snow the weather under-called, not as machine snow.
+export const STORM_LOOKBACK_HOURS = 72;
+export const STORM_PRECIPITATION_MM = 10;
 // Machine-snow hours a single day may carry.
 export const MAX_TECH_HOURS_PER_DAY = 14;
 // The least a predicted hour count is scaled down to.
@@ -78,6 +82,71 @@ export const SNOWMAKING_MAX_PRECIPITATION_MM = 0.05;
 // snow stays on top. (Open-Meteo's precipitation covers the hour before its
 // timestamp.)
 export const SNOWMAKING_DRY_HOURS_AFTER_PRECIPITATION = 12;
+
+// When a resort makes snow (the refresh's snowmakingSeason): resort-local
+// 'MM-DD' to 'MM-DD' inclusive, or 'none'. Undefined means any day.
+export type SnowmakingSeason = { from: string; to: string } | 'none';
+
+// Whether an hour falls in the resort's snowmaking season, resort time.
+export function inSnowmakingSeason(
+  iso: string,
+  season: SnowmakingSeason | undefined,
+  timeZone: string,
+): boolean {
+  if (season === undefined) return true;
+  if (season === 'none') return false;
+  const at = new Date(iso);
+  const md = new Date(at.getTime() + utcOffsetHours(timeZone, at) * HOUR_MS)
+    .toISOString()
+    .slice(5, 10);
+  const { from, to } = season;
+  return from <= to ? md >= from && md <= to : md >= from || md <= to;
+}
+
+// Why a base-depth gap above the model can't be machine snow, or null when it
+// can: the resort makes no snow, the reading's own resort-local day is outside
+// its season, or a storm the weather may have under-called came just before
+// the comparison. A gap below the model is answered by taking machine snow
+// back whatever this says.
+export type WeatherErrorReason =
+  'no_snowmaking' | 'outside_snowmaking_season' | 'after_storm';
+export function baseDepthWeatherError(args: {
+  readingAt: Date;
+  compareAt: Date;
+  season: SnowmakingSeason | undefined;
+  timeZone: string;
+  weather: HourlyWeather[];
+}): WeatherErrorReason | null {
+  if (args.season === 'none') return 'no_snowmaking';
+  if (
+    !inSnowmakingSeason(
+      args.readingAt.toISOString(),
+      args.season,
+      args.timeZone,
+    )
+  )
+    return 'outside_snowmaking_season';
+  if (
+    precipitationBefore(args.weather, args.compareAt) >= STORM_PRECIPITATION_MM
+  )
+    return 'after_storm';
+  return null;
+}
+
+// Water (mm) that fell in the STORM_LOOKBACK_HOURS before an instant.
+export function precipitationBefore(
+  weather: HourlyWeather[],
+  at: Date,
+): number {
+  const from = at.getTime() - STORM_LOOKBACK_HOURS * HOUR_MS;
+  let mm = 0;
+  for (const h of weather) {
+    const t = Date.parse(h.time);
+    if (t > from && t <= at.getTime())
+      mm += Math.max(0, h.precipitationMm ?? 0);
+  }
+  return Math.round(mm * 10) / 10;
+}
 
 // The resort-local evening a night belongs to (yyyy-mm-dd), or null for an
 // hour outside the night. 02:00 on the 6th belongs to the night of the 5th.
@@ -433,6 +502,8 @@ export function predictSnowmaking(opts: {
   futureCold: Map<string, number>;
   // The resort's time zone, which sets the nights.
   timeZone: string;
+  // Nights outside the resort's snowmaking season get none.
+  season?: SnowmakingSeason;
   // Forecast hours with precipitation: they and the hours after them get no
   // machine snow.
   precipitating?: ReadonlySet<string>;
@@ -444,7 +515,11 @@ export function predictSnowmaking(opts: {
     const t = Date.parse(iso);
     return t >= from && t < opts.target.getTime();
   };
-  const recentColdHours = [...opts.pastCold.keys()].filter(recent).length;
+  // The share of cold hours used counts only in-season cold: before the
+  // season opens the resort was not trying to make snow.
+  const recentColdHours = [...opts.pastCold.keys()].filter(
+    (iso) => recent(iso) && inSnowmakingSeason(iso, opts.season, opts.timeZone),
+  ).length;
   const recentMachineSnowHours = [...opts.pastMachineSnow].filter(
     recent,
   ).length;
@@ -475,6 +550,7 @@ export function predictSnowmaking(opts: {
   for (const [iso, tw] of opts.futureCold) {
     if (Date.parse(iso) < opts.target.getTime()) continue;
     if (afterPrecipitation(iso, wet)) continue;
+    if (!inSnowmakingSeason(iso, opts.season, opts.timeZone)) continue;
     const night = snowmakingNight(iso, opts.timeZone);
     if (!night) continue;
     byDay.set(night, [...(byDay.get(night) ?? []), [iso, tw]]);

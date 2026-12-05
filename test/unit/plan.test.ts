@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Observation } from '../../src/contract/v1.ts';
+import { RefreshRequest, type Observation } from '../../src/contract/v1.ts';
 import {
   appliesToPoint,
   chainHash,
@@ -12,6 +12,11 @@ import {
   MAX_TECH_HOURS_PER_DAY,
   observedTechHours,
   predictSnowmaking,
+  inSnowmakingSeason,
+  baseDepthWeatherError,
+  precipitationBefore,
+  STORM_LOOKBACK_HOURS,
+  STORM_PRECIPITATION_MM,
   SNOWMAKING_NIGHT_END_LOCAL_HOUR,
   DEFAULT_GROOMING_LOCAL_HOUR,
   precipitatingHours,
@@ -580,4 +585,252 @@ test('predicted snowmaking never uses more than the share guns can run', () => {
   });
   assert.equal(p.utilisation, 0.6);
   assert.equal(p.hours.length, 12);
+});
+
+test('the snowmaking season is resort-local and may wrap the new year', () => {
+  const vail = { from: '10-15', to: '01-10' } as const;
+  // 06:00 UTC on 1 November is still 31 October in Denver: in season.
+  assert.equal(
+    inSnowmakingSeason('2026-11-01T06:00:00.000Z', vail, 'America/Denver'),
+    true,
+  );
+  assert.equal(
+    inSnowmakingSeason('2027-01-10T23:00:00.000Z', vail, 'America/Denver'),
+    true,
+  );
+  // 11 January in Denver, and February: out of season.
+  assert.equal(
+    inSnowmakingSeason('2027-01-11T08:00:00.000Z', vail, 'America/Denver'),
+    false,
+  );
+  assert.equal(
+    inSnowmakingSeason('2027-02-14T08:00:00.000Z', vail, 'America/Denver'),
+    false,
+  );
+  // 00:30 UTC on 11 January is still the 10th in Denver.
+  assert.equal(
+    inSnowmakingSeason('2027-01-11T00:30:00.000Z', vail, 'America/Denver'),
+    true,
+  );
+  const chile = { from: '06-01', to: '08-31' } as const;
+  assert.equal(
+    inSnowmakingSeason('2026-07-15T12:00:00.000Z', chile, 'America/Santiago'),
+    true,
+  );
+  assert.equal(
+    inSnowmakingSeason('2026-09-15T12:00:00.000Z', chile, 'America/Santiago'),
+    false,
+  );
+  assert.equal(
+    inSnowmakingSeason('2026-07-15T12:00:00.000Z', 'none', 'UTC'),
+    false,
+  );
+  assert.equal(
+    inSnowmakingSeason('2026-07-15T12:00:00.000Z', undefined, 'UTC'),
+    true,
+  );
+});
+
+test('precipitation before a reading sums the storm lookback only', () => {
+  const at = new Date('2026-12-05T00:00:00Z');
+  const hour = (time: string, precipitationMm: number | null) =>
+    ({ time, precipitationMm }) as unknown as HourlyWeather;
+  const mm = precipitationBefore(
+    [
+      hour('2026-12-01T23:00:00.000Z', 50), // more than 72 h before
+      hour('2026-12-02T01:00:00.000Z', 4),
+      hour('2026-12-04T12:00:00.000Z', 3.5),
+      hour('2026-12-04T13:00:00.000Z', null),
+      hour('2026-12-04T14:00:00.000Z', -0.2),
+      hour('2026-12-05T01:00:00.000Z', 20), // after the reading
+    ],
+    at,
+  );
+  assert.equal(mm, 7.5);
+  assert.ok(STORM_LOOKBACK_HOURS === 72 && STORM_PRECIPITATION_MM === 10);
+});
+
+test('a base-depth gap is weather error when the resort cannot have made the snow, judged on the reading’s own day', () => {
+  const rain = (time: string, precipitationMm: number) =>
+    ({ time, precipitationMm }) as unknown as HourlyWeather;
+  const decide = (
+    readingAt: string,
+    compareAt: string,
+    season: Parameters<typeof baseDepthWeatherError>[0]['season'],
+    timeZone: string,
+    weather: HourlyWeather[] = [],
+  ) =>
+    baseDepthWeatherError({
+      readingAt: new Date(readingAt),
+      compareAt: new Date(compareAt),
+      season,
+      timeZone,
+      weather,
+    });
+  const denver = { from: '11-01', to: '01-10' };
+  // A same-day refresh compares at window.from, the start of the reading's
+  // UTC day: the evening before in Denver. The reading's own day decides.
+  assert.equal(
+    decide(
+      '2026-11-01T14:00:00Z',
+      '2026-11-01T00:00:00Z',
+      denver,
+      'America/Denver',
+    ),
+    null,
+    'the first day of the season',
+  );
+  assert.equal(
+    decide(
+      '2027-01-11T14:00:00Z',
+      '2027-01-11T00:00:00Z',
+      denver,
+      'America/Denver',
+    ),
+    'outside_snowmaking_season',
+    'the day after the season',
+  );
+  // East of UTC, the end of the UTC day is already the next local day.
+  const zurich = { from: '11-01', to: '12-31' };
+  assert.equal(
+    decide(
+      '2026-12-31T08:00:00Z',
+      '2027-01-01T00:00:00Z',
+      zurich,
+      'Europe/Zurich',
+    ),
+    null,
+    'the last day of the season',
+  );
+  assert.equal(
+    decide(
+      '2026-10-31T08:00:00Z',
+      '2026-11-01T00:00:00Z',
+      zurich,
+      'Europe/Zurich',
+    ),
+    'outside_snowmaking_season',
+    'the day before the season',
+  );
+  assert.equal(
+    decide(
+      '2026-12-05T14:00:00Z',
+      '2026-12-06T00:00:00Z',
+      'none',
+      'America/Denver',
+    ),
+    'no_snowmaking',
+  );
+  assert.equal(
+    decide(
+      '2026-12-05T14:00:00Z',
+      '2026-12-06T00:00:00Z',
+      undefined,
+      'America/Denver',
+    ),
+    null,
+    'no season sent: any day',
+  );
+  const storm = [
+    rain('2026-12-04T03:00:00.000Z', 6),
+    rain('2026-12-04T09:00:00.000Z', 4),
+  ];
+  assert.equal(
+    decide(
+      '2026-12-05T14:00:00Z',
+      '2026-12-06T00:00:00Z',
+      denver,
+      'America/Denver',
+      storm,
+    ),
+    'after_storm',
+    '10 mm in the 72 hours before',
+  );
+  assert.equal(
+    decide(
+      '2026-12-05T14:00:00Z',
+      '2026-12-06T00:00:00Z',
+      denver,
+      'America/Denver',
+      storm.slice(1),
+    ),
+    null,
+    'under 10 mm is no storm',
+  );
+  assert.equal(
+    decide(
+      '2027-02-05T14:00:00Z',
+      '2027-02-06T00:00:00Z',
+      denver,
+      'America/Denver',
+      [rain('2027-02-05T03:00:00.000Z', 30)],
+    ),
+    'outside_snowmaking_season',
+    'out of season wins over a storm',
+  );
+});
+
+test('predicted snowmaking stays inside the snowmaking season', () => {
+  const target = new Date('2027-01-08T00:00:00Z');
+  const pastCold = coldHours('2027-01-04T00:00:00.000Z', 40);
+  const futureCold = new Map<string, number>();
+  for (let d = 0; d < 6; d++)
+    for (const [iso, tw] of coldHours(
+      new Date(
+        Date.parse('2027-01-08T18:00:00.000Z') + d * 86_400_000,
+      ).toISOString(),
+      10,
+    ))
+      futureCold.set(iso, tw);
+  const opts = {
+    target,
+    pastCold,
+    pastMachineSnow: new Set(pastCold.keys()),
+    futureCold,
+    timeZone: 'UTC',
+  };
+  const all = predictSnowmaking(opts);
+  const season = predictSnowmaking({
+    ...opts,
+    season: { from: '10-15', to: '01-10' },
+  });
+  assert.ok(all.hours.some((h) => h >= '2027-01-11'));
+  assert.ok(season.hours.length > 0);
+  assert.ok(season.hours.every((h) => h < '2027-01-11'));
+  assert.deepEqual(predictSnowmaking({ ...opts, season: 'none' }).hours, []);
+});
+
+test('the share of cold hours used counts only in-season cold', () => {
+  const target = new Date('2027-01-08T00:00:00Z');
+  const before = coldHours('2026-12-28T00:00:00.000Z', 40); // before the season opens
+  const after = coldHours('2027-01-04T00:00:00.000Z', 20);
+  const opts = {
+    target,
+    pastCold: new Map([...before, ...after]),
+    pastMachineSnow: new Set(after.keys()),
+    futureCold: new Map<string, number>(),
+    timeZone: 'UTC',
+  };
+  const all = predictSnowmaking(opts);
+  const season = predictSnowmaking({
+    ...opts,
+    season: { from: '01-01', to: '03-31' },
+  });
+  assert.equal(all.recentColdHours, 60);
+  assert.equal(all.utilisation, 0.33);
+  assert.equal(season.recentColdHours, 20);
+  assert.equal(season.utilisation, 0.6, 'capped');
+});
+
+test('a snowmaking season names real days of the year', () => {
+  const ok = (season: unknown) =>
+    RefreshRequest.safeParse({ idempotencyKey: 'k', snowmakingSeason: season })
+      .success;
+  assert.equal(ok({ from: '11-01', to: '01-31' }), true);
+  assert.equal(ok({ from: '02-29', to: '04-30' }), true);
+  assert.equal(ok('none'), true);
+  assert.equal(ok({ from: '02-30', to: '04-30' }), false);
+  assert.equal(ok({ from: '11-01', to: '04-31' }), false);
+  assert.equal(ok({ from: '13-01', to: '04-30' }), false);
+  assert.equal(ok('always'), false);
 });

@@ -292,6 +292,7 @@ export class SnowModel {
             target,
             observations,
             groomingDefault,
+            snowmakingSeason: job.request.snowmakingSeason,
           });
         } catch (err) {
           if (!(err instanceof ModelDivergedError)) throw err;
@@ -337,6 +338,7 @@ export class SnowModel {
               pastMachineSnow: outcome.machineSnowHours,
               futureCold: snowmakingHours(ahead.hours),
               timeZone: resort.location.timezone,
+              season: job.request.snowmakingSeason,
               precipitating: precipitatingHours(ahead.hours),
               machineSnowDepthCm:
                 outcome.checkpoint.snowDepthCm - natural.snowDepthCm,
