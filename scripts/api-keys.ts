@@ -84,7 +84,7 @@ try {
           `${k.keyPrefix}…`,
           k.id,
           k.revokedAt ? `revoked ${k.revokedAt.toISOString()}` : 'live',
-          k.canAddResorts ? 'can add resorts' : 'read/run',
+          k.canAddResorts ? 'can add resorts' : 'standard',
           `${k.name} <${k.email}>`,
           `created ${k.createdAt.toISOString()}`,
           `last used ${k.lastUsedAt?.toISOString() ?? 'never'}`,

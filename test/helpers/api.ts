@@ -24,6 +24,29 @@ async function ensureApiKey(): Promise<void> {
   }
 }
 
+// A key issued in the stack's database for one test file, with or without
+// can_add_resorts, so a test doesn't depend on what the local .env key may
+// do. Revoke it with revokeKey() when the file is done.
+export async function issueKey(opts: {
+  canAddResorts: boolean;
+}): Promise<{ id: string; key: string }> {
+  const { createApiKey } = await import('../../src/api/keys.ts');
+  const { closePool } = await import('../../src/db.ts');
+  try {
+    return await createApiKey({
+      name: `integration tests${opts.canAddResorts ? ' (can add resorts)' : ''}`,
+      email: 'tests@groomrs.invalid',
+      canAddResorts: opts.canAddResorts,
+    });
+  } finally {
+    await closePool();
+  }
+}
+
+export async function revokeKey(id: string): Promise<void> {
+  await dbQuery('UPDATE api_keys SET revoked_at = now() WHERE id = $1', [id]);
+}
+
 export function authHeaders(): Record<string, string> {
   return apiKey ? { authorization: `Bearer ${apiKey}` } : {};
 }
@@ -34,12 +57,16 @@ export const RUN_NONCE = `${Date.now().toString(36)}-${process.pid}`;
 
 export async function api<T = unknown>(
   path: string,
-  init: { method?: string; body?: unknown; auth?: boolean } = {},
+  init: { method?: string; body?: unknown; auth?: boolean; key?: string } = {},
 ): Promise<{ status: number; body: T; headers: Headers }> {
   const res = await fetch(`${BASE_URL}${path}`, {
     method: init.method ?? 'GET',
     headers: {
-      ...(init.auth === false ? {} : authHeaders()),
+      ...(init.auth === false
+        ? {}
+        : init.key
+          ? { authorization: `Bearer ${init.key}` }
+          : authHeaders()),
       ...(init.body === undefined
         ? {}
         : { 'content-type': 'application/json' }),

@@ -155,7 +155,7 @@ export async function registerRoutes(app: FastifyInstance, deps: ApiDeps) {
         reply,
         403,
         'forbidden',
-        'this API key may not add resorts; issue one with key:create --can-add-resorts',
+        'this API key may not add resorts (it lacks the can_add_resorts permission)',
       );
     const parsed = ResortConfigSchema.safeParse(req.body ?? {});
     if (!parsed.success)
