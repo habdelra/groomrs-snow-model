@@ -13,6 +13,8 @@ export interface ApiKeyRow {
   name: string;
   email: string;
   keyPrefix: string;
+  // May add resorts through POST /v1/resorts.
+  canAddResorts: boolean;
   createdAt: Date;
   lastUsedAt: Date | null;
   revokedAt: Date | null;
@@ -30,11 +32,13 @@ const EMAIL = /^[^\s@]+@[^\s@]+$/;
 
 // Stores a key for `name`/`email`. `key` imports an existing secret (at least
 // 32 characters); otherwise a new one is generated. Returns the key in the
-// clear: the only time it is available.
+// clear: the only time it is available. `canAddResorts` grants POST
+// /v1/resorts; off by default.
 export async function createApiKey(opts: {
   name: string;
   email: string;
   key?: string;
+  canAddResorts?: boolean;
 }): Promise<{ id: string; key: string; keyPrefix: string }> {
   const name = opts.name.trim();
   const email = opts.email.trim();
@@ -46,16 +50,17 @@ export async function createApiKey(opts: {
   const id = randomUUID();
   const keyPrefix = key.slice(0, SHOWN_CHARS);
   await getPool().query(
-    `INSERT INTO api_keys (id, name, email, key_hash, key_prefix)
-     VALUES ($1, $2, $3, $4, $5)`,
-    [id, name, email, hashKey(key), keyPrefix],
+    `INSERT INTO api_keys (id, name, email, key_hash, key_prefix, can_add_resorts)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [id, name, email, hashKey(key), keyPrefix, opts.canAddResorts ?? false],
   );
   return { id, key, keyPrefix };
 }
 
 export async function listApiKeys(): Promise<ApiKeyRow[]> {
   const { rows } = await getPool().query(
-    `SELECT id, name, email, key_prefix, created_at, last_used_at, revoked_at
+    `SELECT id, name, email, key_prefix, can_add_resorts, created_at,
+            last_used_at, revoked_at
        FROM api_keys ORDER BY created_at`,
   );
   return rows.map((r) => ({
@@ -63,6 +68,7 @@ export async function listApiKeys(): Promise<ApiKeyRow[]> {
     name: r.name,
     email: r.email,
     keyPrefix: r.key_prefix,
+    canAddResorts: r.can_add_resorts,
     createdAt: r.created_at,
     lastUsedAt: r.last_used_at,
     revokedAt: r.revoked_at,
@@ -93,13 +99,15 @@ export interface Caller {
   id: string;
   name: string;
   email: string;
+  canAddResorts: boolean;
 }
 
 // The live key matching `key`, or null. Lookup is by hash, so the comparison
 // never touches the key's characters.
 export async function findCaller(key: string): Promise<Caller | null> {
   const { rows } = await getPool().query(
-    `SELECT id, name, email FROM api_keys
+    `SELECT id, name, email, can_add_resorts AS "canAddResorts"
+       FROM api_keys
       WHERE key_hash = $1 AND revoked_at IS NULL`,
     [hashKey(key)],
   );

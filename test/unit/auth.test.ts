@@ -4,7 +4,14 @@ import Fastify from 'fastify';
 import { registerAuth } from '../../src/api/auth.ts';
 import { generateKey, hashKey, KEY_PREFIX } from '../../src/api/keys.ts';
 
-const LIVE = { 'good-key': { id: 'k1', name: 'Boxel', email: 'b@x.io' } };
+const LIVE = {
+  'good-key': {
+    id: 'k1',
+    name: 'Boxel',
+    email: 'b@x.io',
+    canAddResorts: false,
+  },
+};
 
 async function app() {
   const touched: string[] = [];
