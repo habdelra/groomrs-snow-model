@@ -64,6 +64,55 @@ export const SNOWMAKING_LOOKBACK_DAYS = 14;
 export const SNOWMAKING_MAX_UTILISATION = 0.6;
 // With fewer cold hours than this behind it, a share says too little.
 export const SNOWMAKING_MIN_COLD_HOURS = 12;
+// Predicted guns run at night, resort time: from this hour in the evening to
+// this hour in the morning (exclusive), so assumed machine snow never lands in
+// lift hours. The night ends at the assumed grooming pass
+// (DEFAULT_GROOMING_LOCAL_HOUR, below), so the cats work the night's machine
+// snow in rather than leave it on top of the groomed surface.
+export const SNOWMAKING_NIGHT_START_LOCAL_HOUR = 18;
+export const SNOWMAKING_NIGHT_END_LOCAL_HOUR = 4;
+// An hour counts as precipitating above this much water (mm in the hour).
+export const SNOWMAKING_MAX_PRECIPITATION_MM = 0.05;
+// No predicted machine snow in a precipitating hour or in this many hours
+// after one: the guns are a guess and the storm is forecast, so a storm's
+// snow stays on top. (Open-Meteo's precipitation covers the hour before its
+// timestamp.)
+export const SNOWMAKING_DRY_HOURS_AFTER_PRECIPITATION = 12;
+
+// The resort-local evening a night belongs to (yyyy-mm-dd), or null for an
+// hour outside the night. 02:00 on the 6th belongs to the night of the 5th.
+export function snowmakingNight(iso: string, timeZone: string): string | null {
+  const at = new Date(iso);
+  const local = new Date(at.getTime() + utcOffsetHours(timeZone, at) * HOUR_MS);
+  const hour = local.getUTCHours();
+  const start = SNOWMAKING_NIGHT_START_LOCAL_HOUR;
+  const end = SNOWMAKING_NIGHT_END_LOCAL_HOUR;
+  if (hour < start && hour >= end) return null;
+  const evening = hour >= start ? local : new Date(local.getTime() - DAY_MS);
+  return evening.toISOString().slice(0, 10);
+}
+
+// Whether an hour is a precipitating hour or falls within
+// SNOWMAKING_DRY_HOURS_AFTER_PRECIPITATION after one. `wet` is sorted.
+function afterPrecipitation(iso: string, wet: number[]): boolean {
+  const t = Date.parse(iso);
+  const from = t - SNOWMAKING_DRY_HOURS_AFTER_PRECIPITATION * HOUR_MS;
+  return wet.some((w) => w >= from && w <= t);
+}
+
+// Hours with precipitation in the forecast; predicted snowmaking skips them
+// and the hours after them.
+export function precipitatingHours(weather: HourlyWeather[]): Set<string> {
+  return new Set(
+    weather
+      .filter(
+        (h) =>
+          (h.precipitationMm ?? 0) > SNOWMAKING_MAX_PRECIPITATION_MM ||
+          (h.snowfallCm ?? 0) > 0,
+      )
+      .map((h) => h.time),
+  );
+}
 
 // --- Grooming ---------------------------------------------------------------
 //
@@ -368,8 +417,9 @@ export interface SnowmakingPrediction {
 }
 
 // Machine-snow hours to expect over the forecast, from how much of the recent
-// cold the resort used: on each forecast day, that share of its cold hours,
-// coldest first.
+// cold the resort used: on each night ahead (resort time, see
+// SNOWMAKING_NIGHT_START_LOCAL_HOUR), that share of the night's cold hours
+// clear of precipitation, coldest first.
 //
 // The coldest hours make far more snow than the hours the past was fitted
 // with, so the count is scaled by what a recent hour actually left on the
@@ -381,6 +431,11 @@ export function predictSnowmaking(opts: {
   pastCold: Map<string, number>;
   pastMachineSnow: ReadonlySet<string>;
   futureCold: Map<string, number>;
+  // The resort's time zone, which sets the nights.
+  timeZone: string;
+  // Forecast hours with precipitation: they and the hours after them get no
+  // machine snow.
+  precipitating?: ReadonlySet<string>;
   // Managed depth less natural depth at the start of the forecast.
   machineSnowDepthCm?: number;
 }): SnowmakingPrediction {
@@ -413,11 +468,16 @@ export function predictSnowmaking(opts: {
     SNOWMAKING_MAX_UTILISATION,
     recentMachineSnowHours / recentColdHours,
   );
+  const wet = [...(opts.precipitating ?? [])]
+    .map(Date.parse)
+    .sort((a, b) => a - b);
   const byDay = new Map<string, Array<[string, number]>>();
   for (const [iso, tw] of opts.futureCold) {
     if (Date.parse(iso) < opts.target.getTime()) continue;
-    const day = iso.slice(0, 10);
-    byDay.set(day, [...(byDay.get(day) ?? []), [iso, tw]]);
+    if (afterPrecipitation(iso, wet)) continue;
+    const night = snowmakingNight(iso, opts.timeZone);
+    if (!night) continue;
+    byDay.set(night, [...(byDay.get(night) ?? []), [iso, tw]]);
   }
   const scale =
     depthPerHourCm == null
@@ -430,8 +490,8 @@ export function predictSnowmaking(opts: {
           ),
         );
   const hours: string[] = [];
-  // Fractions of an hour carry to the next day, so a small daily share still
-  // adds up over the week.
+  // Fractions of an hour carry to the next night, so a small nightly share
+  // still adds up over the week.
   let carry = 0;
   for (const day of [...byDay.keys()].sort()) {
     const cold = byDay.get(day)!;

@@ -15,6 +15,7 @@ import {
   defaultGroomingHourUtc,
   groomingForDay,
   predictSnowmaking,
+  precipitatingHours,
   snowmakingHours,
   type SnowmakingPrediction,
   sawNoGroomer,
@@ -335,6 +336,8 @@ export class SnowModel {
               pastCold: outcome.coldHours,
               pastMachineSnow: outcome.machineSnowHours,
               futureCold: snowmakingHours(ahead.hours),
+              timeZone: resort.location.timezone,
+              precipitating: precipitatingHours(ahead.hours),
               machineSnowDepthCm:
                 outcome.checkpoint.snowDepthCm - natural.snowDepthCm,
             });
