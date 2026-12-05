@@ -5,7 +5,11 @@ import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import type { Hemisphere, SeasonPolicy } from '../season.ts';
 
-const ResortConfigSchema = z.object({
+// The resort config: a YAML seed in config/resorts, or the body of
+// POST /v1/resorts (stored in the `resorts` table). Both go through this one
+// schema, which also fixes key order, so configVersion doesn't depend on how
+// the config was written or on jsonb's key order.
+export const ResortConfigSchema = z.object({
   id: z.string().regex(/^[a-z0-9-]+$/),
   name: z.string(),
   location: z.object({
@@ -73,7 +77,14 @@ export function modelPoints(base: number, summit: number): ModelPoint[] {
 }
 
 export function parseResort(source: string, extraVersionInput = ''): Resort {
-  const config = ResortConfigSchema.parse(parseYaml(source));
+  return resortFromConfig(parseYaml(source), extraVersionInput);
+}
+
+// Validates a config (from YAML, JSON or the database) and derives its points
+// and configVersion. A config gives the same configVersion whichever way it
+// was loaded.
+export function resortFromConfig(raw: unknown, extraVersionInput = ''): Resort {
+  const config = ResortConfigSchema.parse(raw);
   const configVersion = createHash('sha256')
     .update(JSON.stringify(config))
     .update(extraVersionInput)
@@ -86,35 +97,74 @@ export function parseResort(source: string, extraVersionInput = ''): Resort {
   };
 }
 
+// A resort row from the `resorts` table (src/resorts/store.ts).
+export interface StoredResort {
+  id: string;
+  config: unknown;
+}
+
+// One registry per process, shared by the routes and the job worker, so a
+// resort added through the API is usable by both at once.
 export class ResortRegistry {
   readonly #resorts = new Map<string, Resort>();
-
-  constructor(resorts: Resort[]) {
-    for (const r of resorts) {
-      if (this.#resorts.has(r.id))
-        throw new Error(`duplicate resort id ${r.id}`);
-      this.#resorts.set(r.id, r);
-    }
-  }
+  readonly #extraVersionInput: string;
 
   // `extraVersionInput` lets the caller fold the SNOWPACK ini template into
-  // every resort's configVersion, since it shapes results just as much.
-  static load(dir: string, extraVersionInput = ''): ResortRegistry {
+  // every resort's configVersion, since it shapes results just as much. It is
+  // kept so `build()` versions an added resort the same way.
+  constructor(resorts: Resort[], extraVersionInput = '') {
+    this.#extraVersionInput = extraVersionInput;
+    for (const r of resorts) this.add(r);
+  }
+
+  // The YAML seeds in `dir` plus the `stored` rows from the database. An id
+  // in both, or twice in either, is a startup error.
+  static load(
+    dir: string,
+    extraVersionInput = '',
+    stored: StoredResort[] = [],
+  ): ResortRegistry {
     const files = readdirSync(dir)
       .filter((f) => f.endsWith('.yaml'))
       .sort();
-    return new ResortRegistry(
-      files.map((f) => {
-        const resort = parseResort(
-          readFileSync(join(dir, f), 'utf8'),
-          extraVersionInput,
+    const seeds = files.map((f) => {
+      const resort = parseResort(
+        readFileSync(join(dir, f), 'utf8'),
+        extraVersionInput,
+      );
+      if (`${resort.id}.yaml` !== f) {
+        throw new Error(`${f}: file name must match resort id ${resort.id}`);
+      }
+      return resort;
+    });
+    const seedIds = new Set(seeds.map((r) => r.id));
+    const added = stored.map((row) => {
+      if (seedIds.has(row.id))
+        throw new Error(
+          `resort ${row.id} is both in config/resorts and in the resorts table`,
         );
-        if (`${resort.id}.yaml` !== f) {
-          throw new Error(`${f}: file name must match resort id ${resort.id}`);
-        }
-        return resort;
-      }),
-    );
+      const resort = resortFromConfig(row.config, extraVersionInput);
+      if (resort.id !== row.id)
+        throw new Error(
+          `resorts row ${row.id} holds a config for ${resort.id}`,
+        );
+      return resort;
+    });
+    return new ResortRegistry([...seeds, ...added], extraVersionInput);
+  }
+
+  // A resort from `raw` versioned like every other in this registry; throws
+  // a ZodError when the config is invalid. Doesn't add it.
+  build(raw: unknown): Resort {
+    return resortFromConfig(raw, this.#extraVersionInput);
+  }
+
+  // Makes a resort available to every user of this registry. Never replaces
+  // one: a changed config under the same id would orphan its saved state.
+  add(resort: Resort): void {
+    if (this.#resorts.has(resort.id))
+      throw new Error(`duplicate resort id ${resort.id}`);
+    this.#resorts.set(resort.id, resort);
   }
 
   get(id: string): Resort | undefined {

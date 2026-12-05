@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ResortConfigSchema } from '../resorts/registry.ts';
 
 // Version 1 of the HTTP contract Boxel's pipeline consumes. Every numeric
 // field is metric and names its unit; times are ISO-8601 UTC. Additive
@@ -447,6 +448,8 @@ export type PointResult = z.infer<typeof PointResult>;
 export function contractJsonSchema() {
   return {
     schemaVersion: SCHEMA_VERSION,
+    // POST /v1/resorts: the resort config, the same schema as the YAML seeds.
+    addResortRequest: z.toJSONSchema(ResortConfigSchema, { io: 'input' }),
     initializeRequest: z.toJSONSchema(InitializeRequest, { io: 'input' }),
     refreshRequest: z.toJSONSchema(RefreshRequest, { io: 'input' }),
     observationBatchRequest: z.toJSONSchema(ObservationBatchRequest, {
