@@ -15,4 +15,4 @@ These documents are for clients of the snow-model HTTP API (contract `groomrs-sn
 
 Start with the overview. The API documents are the reference for every route and field; [Observations](observations.md) explains the ideas behind the managed snowpack (why grooming runs one day at a time, how a base-depth reading becomes machine snow) and links back to the reference for the details.
 
-[`GET /v1/schema`](api/endpoints.md#get-v1schema) serves JSON Schema for the job request bodies, the observation batch body and the result document, generated from `src/contract/v1.ts`. Other response bodies are described only in these documents.
+[`GET /v1/schema`](api/endpoints.md#get-v1schema) serves JSON Schema for the add-resort body, the job request bodies, the observation batch body and the result document, generated from `src/contract/v1.ts`. Other response bodies are described only in these documents.

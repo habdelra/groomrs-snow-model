@@ -21,6 +21,8 @@ Authorization: Bearer <key>
 
 A request without a key, or with a key that is unknown or revoked, gets `401` with `error: "unauthorized"` and a `WWW-Authenticate: Bearer` header ([Errors](errors.md)). The key is accepted only in the `Authorization` header, never in the query string.
 
+Every key may read and run the model. Adding a resort ([`POST /v1/resorts`](endpoints.md#post-v1resorts)) also needs the key's `can_add_resorts` permission; any other key gets `403` with `error: "forbidden"`.
+
 Boxel calls the service through `callApi` operations whose `authorization` header takes the key from a workspace key share (`Bearer {{apiKey}}`). A request through an ngrok free domain should also send `ngrok-skip-browser-warning: 1`, so ngrok never answers with its browser interstitial instead of the API.
 
 All request and response bodies are JSON (`application/json`), except the [native run files](endpoints.md#get-v1runsrunidfilespath), which are plain text. Send `content-type: application/json` with every `POST` body.
@@ -64,7 +66,7 @@ Most measured values are **nullable**. `null` means the value was missing from t
 
 ### Resorts and model points
 
-A resort is identified by a slug such as `vail-co`. [`GET /v1/resorts`](endpoints.md#get-v1resorts) lists them. Each resort is modelled at one to three **points**, chosen from its vertical drop:
+A resort is identified by a slug such as `vail-co`. [`GET /v1/resorts`](endpoints.md#get-v1resorts) lists them: a few built into the service, and any added with [`POST /v1/resorts`](endpoints.md#post-v1resorts). Both kinds behave the same, and a resort is never changed or removed through the API. Each resort is modelled at one to three **points**, chosen from its vertical drop:
 
 | Vertical drop | Points                  |
 | ------------- | ----------------------- |
@@ -74,7 +76,7 @@ A resort is identified by a slug such as `vail-co`. [`GET /v1/resorts`](endpoint
 
 Each point is an independent, flat, open-field snow column at the given elevation. Use the `points` array from the resort endpoint rather than assuming all three exist.
 
-Every resort also has a `configVersion`, a 12-character hash of the resort's whole configuration and the SNOWPACK settings. It changes whenever any of that changes, including fields that don't affect the model, such as the resort's `name` or `sources`. Result documents record the `configVersion` that produced them. When it changes, the season has to be [initialized](endpoints.md#post-v1resortsidseasonsseasoninitialize) again before refreshes work.
+Every resort also has a `configVersion`, a 12-character hash of the resort's whole configuration and the SNOWPACK settings. An added resort's is computed the same way as a built-in one's, so the same config gives the same `configVersion` however it was added. It changes whenever any of that changes, including fields that don't affect the model, such as the resort's `name` or `sources`. Result documents record the `configVersion` that produced them. When it changes, the season has to be [initialized](endpoints.md#post-v1resortsidseasonsseasoninitialize) again before refreshes work.
 
 ### Seasons
 
@@ -174,6 +176,10 @@ curl -s "$BASE/v1/results/42d0d4c8-…?profileDepthCm=20"
 ```
 
 Observations sent after a refresh job was created don't reach it, and a retry with the same key returns the same job. Refresh with a new key to apply them (see [Idempotency](jobs.md#idempotency)).
+
+### Adding a resort
+
+A resort that isn't listed yet is added with [`POST /v1/resorts`](endpoints.md#post-v1resorts), using a key with the `can_add_resorts` permission. The body is the resort's config (location, elevations, season, weather model); the response is the resort as `GET /v1/resorts/:id` returns it, with its model points and `configVersion`. Adding runs nothing: initialize the resort's current season (step 2 of the [end-to-end example](#end-to-end-example)) before its first refresh. Resending the same config is a safe retry; a different config under the same id is refused with `409 resort_exists`.
 
 ## Data attribution
 

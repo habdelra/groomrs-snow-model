@@ -9,6 +9,7 @@ All paths are relative to the [base URL](overview.md#base-url-and-authentication
 | `GET`  | [`/v1/schema`](#get-v1schema)                                                            | JSON Schema of the v1 contract                |
 | `GET`  | [`/v1/resorts`](#get-v1resorts)                                                          | All configured resorts                        |
 | `GET`  | [`/v1/resorts/:id`](#get-v1resortsid)                                                    | One resort                                    |
+| `POST` | [`/v1/resorts`](#post-v1resorts)                                                         | Add a resort (keys with `can_add_resorts`)    |
 | `GET`  | [`/v1/resorts/:id/weather`](#get-v1resortsidweather)                                     | Hourly weather for one point (synchronous)    |
 | `POST` | [`/v1/resorts/:id/seasons/:season/initialize`](#post-v1resortsidseasonsseasoninitialize) | Start a seasonal spin-up job                  |
 | `POST` | [`/v1/resorts/:id/refresh`](#post-v1resortsidrefresh)                                    | Start a refresh (advance + forecast) job      |
@@ -72,13 +73,14 @@ Liveness only: answers as long as the process is up, without checking dependenci
 
 ## `GET /v1/schema`
 
-Returns [JSON Schema](https://json-schema.org/draft/2020-12) (draft 2020-12) for the two job request bodies, the observation batch body and the result document, generated from the same definitions the service validates against. Use it to generate client types or to validate result documents.
+Returns [JSON Schema](https://json-schema.org/draft/2020-12) (draft 2020-12) for the add-resort body, the two job request bodies, the observation batch body and the result document, generated from the same definitions the service validates against. Use it to generate client types or to validate result documents.
 
 It does **not** cover the other response bodies (resorts, weather, jobs, observation responses, health, errors). Those are described only in these documents.
 
 ```json
 {
   "schemaVersion": "groomrs-snow-model/v1",
+  "addResortRequest": { "…": "…" },
   "initializeRequest": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
@@ -93,6 +95,7 @@ It does **not** cover the other response bodies (resorts, weather, jobs, observa
 | Field                     | Type   | Description                                                                                         |
 | ------------------------- | ------ | --------------------------------------------------------------------------------------------------- |
 | `schemaVersion`           | string | Contract version, `groomrs-snow-model/v1`.                                                          |
+| `addResortRequest`        | object | JSON Schema of the [add resort](#post-v1resorts) request body, with `sources`'s default.            |
 | `initializeRequest`       | object | JSON Schema of the [initialize](#post-v1resortsidseasonsseasoninitialize) request body.             |
 | `refreshRequest`          | object | JSON Schema of the [refresh](#post-v1resortsidrefresh) request body, with `horizonHours`'s default. |
 | `observationBatchRequest` | object | JSON Schema of the [observation batch](#post-v1resortsidobservations) request body.                 |
@@ -116,9 +119,9 @@ Lists every configured resort.
 }
 ```
 
-| Field     | Type  | Description                                                                                                          |
-| --------- | ----- | -------------------------------------------------------------------------------------------------------------------- |
-| `resorts` | array | Every configured resort, ordered by id. Each entry has the same fields as [`GET /v1/resorts/:id`](#get-v1resortsid). |
+| Field     | Type  | Description                                                                                                                                                                     |
+| --------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `resorts` | array | Every resort, the built-in ones and those [added through the API](#post-v1resorts), ordered by id. Each entry has the same fields as [`GET /v1/resorts/:id`](#get-v1resortsid). |
 
 ## `GET /v1/resorts/:id`
 
@@ -183,6 +186,85 @@ Lists every configured resort.
 | `sources`               | string[] | URLs the resort's figures were taken from.                                                        |
 
 **Errors**: `404 not_found` if the resort doesn't exist.
+
+## `POST /v1/resorts`
+
+Adds a resort. Only a key with the **`can_add_resorts`** permission may call it ([issuing one](../api-keys.md#issuing-listing-and-revoking)); any other key gets `403`. The new resort is available at once to every endpoint, including the job worker, and is kept across restarts.
+
+A resort is never replaced or changed through the API. Its saved state is tied to its [`configVersion`](overview.md#resorts-and-model-points), so a changed config would orphan it. Sending the same config again is a safe retry (`200`); sending a different config under an existing id is a `409`, whether the existing resort was added through the API or is one of the built-in ones.
+
+**Request body**: the resort config. The same schema as the service's built-in resorts, metric throughout; its JSON Schema is `addResortRequest` in [`GET /v1/schema`](#get-v1schema).
+
+```json
+{
+  "id": "vail-co",
+  "name": "Vail",
+  "location": {
+    "country": "US",
+    "region": "Colorado",
+    "latitude": 39.639,
+    "longitude": -106.374,
+    "timezone": "America/Denver"
+  },
+  "hemisphere": "north",
+  "elevationsM": { "base": 2475, "summit": 3527 },
+  "season": {
+    "typicalOpening": "11-14",
+    "typicalClosing": "04-19",
+    "spinupDays": 75
+  },
+  "weather": { "provider": "open-meteo", "model": "ecmwf_ifs025" },
+  "sources": ["https://en.wikipedia.org/wiki/Vail_Ski_Resort"]
+}
+```
+
+| Field                   | Type     | Required | Description                                                                                                                                                                                                                                                                                                                                      |
+| ----------------------- | -------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`                    | string   | yes      | Lowercase letters, digits and hyphens. By convention the resort's name with a country or region suffix, e.g. `vail-co`, `el-colorado-cl`. Used in every resort path.                                                                                                                                                                             |
+| `name`                  | string   | yes      | Display name.                                                                                                                                                                                                                                                                                                                                    |
+| `location.country`      | string   | yes      | ISO 3166-1 alpha-2 country code (2 characters).                                                                                                                                                                                                                                                                                                  |
+| `location.region`       | string   | yes      | State, province or region.                                                                                                                                                                                                                                                                                                                       |
+| `location.latitude`     | number   | yes      | Degrees, WGS 84, −90 to 90. Every model point uses these coordinates.                                                                                                                                                                                                                                                                            |
+| `location.longitude`    | number   | yes      | Degrees, WGS 84, −180 to 180.                                                                                                                                                                                                                                                                                                                    |
+| `location.timezone`     | string   | yes      | IANA time zone, e.g. `America/Denver`. Not checked against the IANA list.                                                                                                                                                                                                                                                                        |
+| `hemisphere`            | string   | yes      | `north` or `south`; sets the [season id format](overview.md#seasons).                                                                                                                                                                                                                                                                            |
+| `elevationsM.base`      | number   | yes      | Lift-served base elevation, m.                                                                                                                                                                                                                                                                                                                   |
+| `elevationsM.summit`    | number   | yes      | Lift-served summit elevation, m. Must be above `base`. The vertical drop decides the [model points](overview.md#resorts-and-model-points).                                                                                                                                                                                                       |
+| `season.typicalOpening` | string   | yes      | Typical opening day, `MM-DD`.                                                                                                                                                                                                                                                                                                                    |
+| `season.typicalClosing` | string   | yes      | Typical closing day, `MM-DD`.                                                                                                                                                                                                                                                                                                                    |
+| `season.spinupDays`     | integer  | yes      | 1–365. Days before `typicalOpening` that a spin-up starts from bare ground.                                                                                                                                                                                                                                                                      |
+| `weather.provider`      | string   | yes      | Must be `open-meteo`.                                                                                                                                                                                                                                                                                                                            |
+| `weather.model`         | string   | yes      | Open-Meteo weather model, e.g. `ecmwf_ifs025`. Not checked when the resort is added: a model Open-Meteo can't serve for these coordinates makes the resort's jobs end `blocked` (`weather_coverage`) or `failed` ([Jobs](jobs.md#blocked-reasons)). Use [`GET /v1/resorts/:id/weather`](#get-v1resortsidweather) to check the data after adding. |
+| `sources`               | string[] | no       | URLs the figures were taken from. Default `[]`.                                                                                                                                                                                                                                                                                                  |
+
+Fields not in this table are ignored and not stored. Key order doesn't matter: the same values give the same `configVersion` however they are written.
+
+**Responses**
+
+- `201 Created`: the resort was added.
+- `200 OK`: a resort with this `id` and an identical config already exists; it is returned unchanged.
+
+Both carry a `Location: /v1/resorts/<id>` header and the same body as [`GET /v1/resorts/:id`](#get-v1resortsid), including the derived `points` and `configVersion`.
+
+**The new resort has no saved state yet.** Before any refresh can work, [initialize](#post-v1resortsidseasonsseasoninitialize) its current season; until then a refresh ends `blocked` with reason `not_initialized`. Adding a resort runs nothing.
+
+**Errors**
+
+| Status | `error`         | When                                                                                                                                         |
+| ------ | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `403`  | `forbidden`     | The key is valid but lacks the `can_add_resorts` permission. Nothing is stored.                                                              |
+| `400`  | `bad_request`   | The body fails validation: a missing or malformed field, `summit` not above `base`, an `id` with characters other than `a-z`, `0-9` and `-`. |
+| `409`  | `resort_exists` | A resort with this `id` exists with a different config. `details.configVersion` is the existing resort's. Nothing is changed.                |
+
+Example `409`:
+
+```json
+{
+  "error": "resort_exists",
+  "message": "resort vail-co already exists with a different config; resorts are never replaced",
+  "details": { "configVersion": "793ded04f3cd" }
+}
+```
 
 ## `GET /v1/resorts/:id/weather`
 

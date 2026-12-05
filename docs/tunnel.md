@@ -55,7 +55,9 @@ Two separate secrets are involved. Don't mix them up:
 
    Leave the key's anonymous use off (`boxel keys anonymous`): a workspace that lets signed-out visitors make calls would otherwise let them spend it.
 
-7. **Initialize each resort's season** before its first refresh, through the tunnel or locally: `POST /v1/resorts/:id/seasons/:season/initialize` ([endpoint](api/endpoints.md#post-v1resortsidseasonsseasoninitialize)). A refresh is `blocked` until then.
+   This key can read and run the model but not add resorts. If a Boxel automation is to add resorts ([`POST /v1/resorts`](api/endpoints.md#post-v1resorts)), give it a second key issued with `--can-add-resorts` under its own Boxel key name, so the everyday key never carries that permission ([API keys](api-keys.md#adding-a-resort-with-the-admin-key)).
+
+7. **Initialize each resort's season** (including a resort just added through the API) before its first refresh, through the tunnel or locally: `POST /v1/resorts/:id/seasons/:season/initialize` ([endpoint](api/endpoints.md#post-v1resortsidseasonsseasoninitialize)). A refresh is `blocked` until then.
 
 ## The tasks
 

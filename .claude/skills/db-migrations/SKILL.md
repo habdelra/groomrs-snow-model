@@ -5,7 +5,7 @@ description: Postgres schema changes in groomrs-snow-model with node-pg-migrate 
 
 # Database migrations
 
-Postgres holds metadata (`jobs`, `model_runs`, `state_checkpoints`, `results`) and, later, observations such as grooming and base-depth reports. Model data stays in files under `DATA_DIR`. Don't put SMET, `.sno`, `.pro` or weather payloads in the database.
+Postgres holds metadata (`jobs`, `model_runs`, `state_checkpoints`, `results`), observations, API keys (`api_keys`) and the resorts added through the API (`resorts`, the validated config as `jsonb`; the YAML seeds aren't stored). Model data stays in files under `DATA_DIR`. Don't put SMET, `.sno`, `.pro` or weather payloads in the database.
 
 ## Creating a migration
 
@@ -47,5 +47,5 @@ Once a migration has been applied anywhere shared, never edit it; add a new one.
 
 ## Gotchas
 
-- `jsonb` **reorders object keys**. Never compare JSON read back from `jsonb` by `JSON.stringify` equality; use `canonicalJson()` in `src/jobs/queue.ts`. That bug once made every idempotent retry a 409.
+- `jsonb` **reorders object keys**. Never compare JSON read back from `jsonb` by `JSON.stringify` equality; use `canonicalJson()` in `src/jobs/queue.ts`. That bug once made every idempotent retry a 409. For the same reason a stored resort config is re-parsed through `ResortConfigSchema` (which emits keys in schema order) before its `configVersion` is hashed.
 - Timestamps are `timestamptz`; the API emits UTC ISO strings.
