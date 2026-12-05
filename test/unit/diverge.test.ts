@@ -138,6 +138,7 @@ test('a run that fails on a thin snowpack restarts from bare ground and complete
     initialSno: thinSno,
     startDepthCm: 0,
     profileIntervalHours: null,
+    onDeepFailure: 'throw',
   });
   assert.deepEqual(run.restarts, [
     {
@@ -160,40 +161,98 @@ test('a run that fails on a thin snowpack restarts from bare ground and complete
   assert.equal(at('2025-12-01T19:00:00.000Z'), 1.019);
   assert.equal(at('2025-12-01T20:00:00.000Z'), 0);
   assert.equal(run.forcing.length, 73);
+  assert.deepEqual(run.fallbacks, []);
 });
 
-test('a diverging point with a deep column is reported not_modelled', async () => {
-  process.env.FAKE_SNOWPACK_DEPTH_FACTOR = '20';
+const LINE =
+  '[E] [2025-12-01T21:15:00] [Snowpack.cc:998] Temperature out of bound at beginning of iteration!';
+
+async function withEnv<T>(
+  env: Record<string, string>,
+  fn: () => Promise<T>,
+): Promise<T> {
+  Object.assign(process.env, env);
   try {
-    await assert.rejects(
-      runPointResilient(deps, {
-        resort,
-        point,
-        from,
-        to,
-        initialSno: thinSno,
-        startDepthCm: 20,
-        profileIntervalHours: null,
-      }),
-      (err: unknown) => {
+    return await fn();
+  } finally {
+    for (const k of Object.keys(env)) delete process.env[k];
+  }
+}
+
+const deep = (onDeepFailure: 'bare_ground' | 'throw') =>
+  runPointResilient(deps, {
+    resort,
+    point,
+    from,
+    to,
+    initialSno: thinSno,
+    startDepthCm: 20,
+    profileIntervalHours: null,
+    onDeepFailure,
+  });
+
+test('a failure on a deep column is run again with NEUTRAL stability', async () => {
+  const run = await withEnv(
+    { FAKE_SNOWPACK_DEPTH_FACTOR: '20', FAKE_SNOWPACK_SUCCESS_CM: '20' },
+    () => deep('throw'),
+  );
+  assert.deepEqual(run.fallbacks, [
+    {
+      from: from.toISOString(),
+      to: to.toISOString(),
+      stability: 'NEUTRAL',
+      message: LINE,
+    },
+  ]);
+  assert.deepEqual(run.restarts, []);
+  assert.equal(run.failedRuns.length, 1);
+  assert.equal(run.failedRuns[0]!.to.toISOString(), FAILED_AT);
+  // The whole span again, from the same state: the column is kept.
+  assert.equal(run.startedAt.getTime(), from.getTime());
+  assert.equal(run.met.length, 73);
+  assert.ok(run.met.every((h) => h.snowDepthCm === 20));
+});
+
+test('a deep-column failure in a forecast that NEUTRAL cannot fix is thrown, with everything it tried', async () => {
+  await withEnv(
+    { FAKE_SNOWPACK_DEPTH_FACTOR: '20', FAKE_SNOWPACK_NEUTRAL_FAILS: '1' },
+    () =>
+      assert.rejects(deep('throw'), (err: unknown) => {
         assert.ok(err instanceof ModelDivergedError);
-        // What the refresh keeps for the point: the weather, and the column.
+        assert.equal(err.startedAt?.getTime(), from.getTime());
+        assert.equal(err.fallbacks.length, 1);
+        assert.equal(err.failedRuns.length, 1);
+        assert.deepEqual(err.restarts, []);
+        // The refresh keeps the weather and reports the point like this.
         assert.equal(err.partial.forcing.length, 73);
-        const column = notModelledColumn(err.line, null);
-        assert.deepEqual(column, {
+        assert.deepEqual(notModelledColumn(err.line, null), {
           state: 'not_modelled',
           thresholdCm: 5,
           snowDepthCm: null,
           maxSnowDepthCm: null,
           meltedOutAt: null,
           reason: 'model_diverged',
-          message:
-            '[E] [2025-12-01T21:15:00] [Snowpack.cc:998] Temperature out of bound at beginning of iteration!',
+          message: LINE,
         });
         return true;
-      },
-    );
-  } finally {
-    delete process.env.FAKE_SNOWPACK_DEPTH_FACTOR;
-  }
+      }),
+  );
+});
+
+test('a run that saves state never gives up: it restarts from bare ground as a last resort', async () => {
+  const run = await withEnv(
+    { FAKE_SNOWPACK_DEPTH_FACTOR: '20', FAKE_SNOWPACK_NEUTRAL_FAILS: '1' },
+    () => deep('bare_ground'),
+  );
+  assert.equal(run.fallbacks.length, 1);
+  assert.deepEqual(run.restarts, [
+    {
+      at: '2025-12-01T20:00:00.000Z',
+      snowDepthCm: 20.06,
+      reason: 'model_diverged',
+      message: LINE,
+    },
+  ]);
+  assert.equal(run.failedRuns.length, 2);
+  assert.equal(run.met.at(-1)!.time, to.toISOString());
 });

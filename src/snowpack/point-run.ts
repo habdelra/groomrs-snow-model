@@ -59,6 +59,12 @@ export class ModelDivergedError extends Error {
   readonly failedAt: Date | null;
   readonly line: string;
   readonly partial: PointRunResult;
+  // Set by runPointResilient when it gives up: where the failing run
+  // started, and what it tried before, so the caller can record all of it.
+  startedAt: Date | null = null;
+  restarts: BareGroundRestart[] = [];
+  fallbacks: StabilityFallback[] = [];
+  failedRuns: Array<{ run: PointRunResult; from: Date; to: Date }> = [];
   constructor(cause: SnowpackComputationError, partial: PointRunResult) {
     super(cause.message, { cause });
     this.name = 'ModelDivergedError';
@@ -66,6 +72,16 @@ export class ModelDivergedError extends Error {
     this.line = cause.line;
     this.partial = partial;
   }
+}
+
+// A run repeated with ATMOSPHERIC_STABILITY = NEUTRAL after it failed on a
+// column too deep to drop.
+export interface StabilityFallback {
+  from: string;
+  to: string;
+  stability: 'NEUTRAL';
+  // SNOWPACK's error line from the failed attempt.
+  message: string;
 }
 
 // A snow column dropped to bare ground: a saved state that had melted through
@@ -97,6 +113,8 @@ export async function runPoint(
     to: Date;
     initialSno: string;
     profileIntervalHours: number | null;
+    // Overrides the template's ATMOSPHERIC_STABILITY for this run only.
+    stability?: 'NEUTRAL';
     // Grooming and machine snow for this run; left out for natural snow.
     managed?: {
       groomingHourUtc: number | null;
@@ -174,6 +192,7 @@ export async function runPoint(
       inputDir,
       outputDir,
       profileIntervalHours: opts.profileIntervalHours,
+      ...(opts.stability ? { stability: opts.stability } : {}),
       ...(opts.managed
         ? {
             managed: {
@@ -253,35 +272,58 @@ async function exists(path: string): Promise<boolean> {
 }
 
 export interface ResilientRun extends PointRunResult {
-  // When the run was restarted from bare ground (the final run's start).
+  // When the final run started (later than `from` after a restart).
   startedAt: Date;
   restarts: BareGroundRestart[];
-  // Runs that stopped on a failed computation, cut at the restart.
+  fallbacks: StabilityFallback[];
+  // Runs that stopped on a failed computation, each with the span it covered.
   failedRuns: Array<{ run: PointRunResult; from: Date; to: Date }>;
 }
 
-// Bare-ground restarts allowed within one run.
-const MAX_RESTARTS = 3;
+// Recoveries allowed within one run, of all kinds together.
+const MAX_RECOVERIES = 5;
 
-// runPoint, but a run that fails on a thin snowpack (below the column
-// threshold where it failed) starts again from bare ground at the last hour
-// before the failure. SNOWPACK's numerics can diverge on a centimetre or two
-// of melting snow (issue #11); dropping that snow loses nothing a rider could
-// use. A failure on a deeper column is thrown as ModelDivergedError.
+// runPoint, made to finish when SNOWPACK's computation fails ("Temperature
+// out of bound"), which it can on a melting centimetre or two of snow:
+//
+// 1. With less than thresholdCm of snow at the last hour before the failure,
+//    that snow is dropped and the run restarts from bare ground there. A
+//    column that thin carries nothing a rider could use.
+// 2. On a deeper column, the same span is run again with
+//    ATMOSPHERIC_STABILITY = NEUTRAL (SLF's operational setting), which
+//    completes where the default diverges.
+// 3. If that fails too: a run that saves state (`onDeepFailure:
+//    'bare_ground'`) restarts from bare ground at the failure even so, so the
+//    season's state always moves on and a later refresh is never stuck on the
+//    same failing hours. A forecast (`'throw'`) throws ModelDivergedError, and
+//    the refresh reports the point as not modelled.
+//
+// Every restart, fallback and failed run is returned (or attached to the
+// thrown error) so the caller can record them.
 export async function runPointResilient(
   deps: PointRunDeps,
-  opts: Parameters<typeof runPoint>[1] & { startDepthCm: number },
+  opts: Parameters<typeof runPoint>[1] & {
+    startDepthCm: number;
+    onDeepFailure: 'bare_ground' | 'throw';
+  },
   thresholdCm = COLUMN_THRESHOLD_CM,
 ): Promise<ResilientRun> {
   const restarts: BareGroundRestart[] = [];
+  const fallbacks: StabilityFallback[] = [];
   const failedRuns: ResilientRun['failedRuns'] = [];
   const pieces: PointRunResult[] = [];
   let from = opts.from;
   let initialSno = opts.initialSno;
   let startDepthCm = opts.startDepthCm;
+  let stability: 'NEUTRAL' | undefined = opts.stability;
   for (;;) {
     try {
-      const run = await runPoint(deps, { ...opts, from, initialSno });
+      const run = await runPoint(deps, {
+        ...opts,
+        from,
+        initialSno,
+        ...(stability ? { stability } : {}),
+      });
       const joined = pieces.reduceRight((acc, p) => joinRuns(p, acc), run);
       return {
         ...joined,
@@ -291,18 +333,43 @@ export async function runPointResilient(
         outputSnoPath: run.outputSnoPath,
         startedAt: from,
         restarts,
+        fallbacks,
         failedRuns,
       };
     } catch (err) {
       if (!(err instanceof ModelDivergedError)) throw err;
-      if (restarts.length >= MAX_RESTARTS) throw err;
+      const giveUp = () => {
+        err.startedAt = from;
+        err.restarts = restarts;
+        err.fallbacks = fallbacks;
+        err.failedRuns = failedRuns;
+        return err;
+      };
+      if (restarts.length + fallbacks.length >= MAX_RECOVERIES) throw giveUp();
       const r = divergenceRestart(
         err.failedAt,
         err.partial.met,
         from,
         startDepthCm,
       );
-      if (r.snowDepthCm >= thresholdCm) throw err;
+      const thin = r.snowDepthCm < thresholdCm;
+      if (!thin && stability !== 'NEUTRAL') {
+        // Same span, same start, more robust stability.
+        failedRuns.push({
+          run: err.partial,
+          from,
+          to: err.failedAt ?? opts.to,
+        });
+        fallbacks.push({
+          from: from.toISOString(),
+          to: opts.to.toISOString(),
+          stability: 'NEUTRAL',
+          message: err.line,
+        });
+        stability = 'NEUTRAL';
+        continue;
+      }
+      if (!thin && opts.onDeepFailure === 'throw') throw giveUp();
       const before = <T extends { time: string }>(rows: T[]) =>
         rows.filter((x) => x.time < r.at.toISOString());
       pieces.push({

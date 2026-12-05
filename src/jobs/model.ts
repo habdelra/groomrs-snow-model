@@ -58,7 +58,17 @@ import { setProgress, type Job } from './queue.ts';
 // Profiles in the result are sampled every few hours over the forecast.
 export const PROFILE_INTERVAL_HOURS = 3;
 
-type RestartLog = ResultDocument['provenance']['bareGroundRestarts'];
+type RestartLog = NonNullable<
+  ResultDocument['provenance']['bareGroundRestarts']
+>;
+type FallbackLog = NonNullable<
+  ResultDocument['provenance']['stabilityFallbacks']
+>;
+// What a job did to keep its runs going, for provenance.
+interface RunLog {
+  restarts: RestartLog;
+  fallbacks: FallbackLog;
+}
 
 interface ManagedRunInputs {
   groomingHourUtc: number | null;
@@ -175,7 +185,7 @@ export class SnowModel {
     const points: PointResult[] = [];
     const retrievals: string[] = [];
     const gaps: ResultDocument['dataGaps'] = [];
-    const restarts: RestartLog = [];
+    const log: RunLog = { restarts: [], fallbacks: [] };
     const managed = job.request.scenario === 'managed';
     const groomingDefault = job.request.groomingDefault ?? 'none';
     const observations = managed
@@ -208,7 +218,7 @@ export class SnowModel {
             point,
             'advance',
             'natural',
-            restarts,
+            log,
             checkpoint.id,
             {
               from: checkpoint.validTime,
@@ -228,7 +238,7 @@ export class SnowModel {
             advance,
             checkpoint,
             undefined,
-            restarts,
+            log,
           );
         } catch (err) {
           if (!(err instanceof ModelDivergedError)) throw err;
@@ -247,7 +257,7 @@ export class SnowModel {
             resort,
             point,
             'natural',
-            restarts,
+            log,
             natural,
             target,
             end,
@@ -270,7 +280,7 @@ export class SnowModel {
       let state: Checkpoint = natural;
       let applied: PointResult['managed'];
       if (managed) {
-        const host = this.#managedHost(job, resort, restarts);
+        const host = this.#managedHost(job, resort, log);
         let outcome: ManagedOutcome | undefined;
         let managedFailure: ModelDivergedError | undefined;
         try {
@@ -344,7 +354,7 @@ export class SnowModel {
               resort,
               point,
               'managed',
-              restarts,
+              log,
               outcome.checkpoint,
               target,
               dayEnd,
@@ -361,7 +371,7 @@ export class SnowModel {
                 resort,
                 point,
                 'managed',
-                restarts,
+                log,
                 {
                   ...outcome.checkpoint,
                   snoPath: first.run.outputSnoPath,
@@ -516,7 +526,8 @@ export class SnowModel {
               managedRulesVersion: MANAGED_RULES_VERSION,
             }
           : {}),
-        bareGroundRestarts: uniqueRestarts(restarts),
+        bareGroundRestarts: uniqueRestarts(log.restarts),
+        stabilityFallbacks: uniqueFallbacks(log.fallbacks),
       },
       points,
       dataGaps: gaps,
@@ -542,7 +553,7 @@ export class SnowModel {
     resort: Resort,
     point: ModelPoint,
     scenario: 'natural' | 'managed',
-    log: RestartLog,
+    log: RunLog,
     from: Checkpoint,
     start: Date,
     end: Date,
@@ -584,15 +595,18 @@ export class SnowModel {
     };
   }
 
-  // runPointResilient, recording the runs it gave up on (and the run that
-  // failed, when the point cannot be modelled) and logging its restarts.
+  // runPointResilient, recording every run that failed (including, when the
+  // point cannot be modelled, the one it gave up on) and logging its restarts
+  // and fallbacks. Runs that save state never give up: on a column too deep
+  // to drop they fall back to NEUTRAL stability and then to bare ground, so a
+  // lineage is never stuck on hours that always fail.
   async #runResilient(
     job: Job,
     resort: Resort,
     point: ModelPoint,
     kind: RunKind,
     scenario: 'natural' | 'managed',
-    log: RestartLog | undefined,
+    log: RunLog | undefined,
     inputCheckpointId: string | null,
     opts: {
       from: Date;
@@ -603,13 +617,12 @@ export class SnowModel {
       managed?: ManagedRunInputs;
     },
   ): Promise<ResilientRun> {
-    try {
-      const run = await runPointResilient(this.#runDeps(), {
-        resort,
-        point,
-        ...opts,
-      });
-      for (const f of run.failedRuns)
+    const record = async (
+      failed: Array<{ run: PointRunResult; from: Date; to: Date }>,
+      restarts: ResilientRun['restarts'],
+      fallbacks: ResilientRun['fallbacks'],
+    ) => {
+      for (const f of failed)
         await this.#recordRun(
           job,
           resort,
@@ -620,21 +633,32 @@ export class SnowModel {
           f.run,
           inputCheckpointId,
         );
-      log?.push(
-        ...run.restarts.map((r) => ({ pointId: point.id, scenario, ...r })),
+      log?.restarts.push(
+        ...restarts.map((r) => ({ pointId: point.id, scenario, ...r })),
       );
+      log?.fallbacks.push(
+        ...fallbacks.map((f) => ({ pointId: point.id, scenario, ...f })),
+      );
+    };
+    try {
+      const run = await runPointResilient(this.#runDeps(), {
+        resort,
+        point,
+        ...opts,
+        onDeepFailure: kind === 'forecast' ? 'throw' : 'bare_ground',
+      });
+      await record(run.failedRuns, run.restarts, run.fallbacks);
       return run;
     } catch (err) {
       if (err instanceof ModelDivergedError) {
-        await this.#recordRun(
-          job,
-          resort,
-          point,
-          kind,
-          opts.from,
-          err.failedAt ?? opts.to,
-          err.partial,
-          inputCheckpointId,
+        const from = err.startedAt ?? opts.from;
+        await record(
+          [
+            ...err.failedRuns,
+            { run: err.partial, from, to: err.failedAt ?? opts.to },
+          ],
+          err.restarts,
+          err.fallbacks,
         );
       }
       throw err;
@@ -651,7 +675,7 @@ export class SnowModel {
 
   // What the managed chain needs from this model: where a lineage starts,
   // how to run one day, and how to save the state it ends in.
-  #managedHost(job: Job, resort: Resort, log: RestartLog) {
+  #managedHost(job: Job, resort: Resort, log: RunLog) {
     return {
       startCheckpoint: async (point: ModelPoint) => {
         const latest = await this.#latestCheckpoint(
@@ -790,7 +814,7 @@ export class SnowModel {
       scenario: 'natural',
       inputsHash: null,
     },
-    log?: RestartLog,
+    log?: RunLog,
   ): Promise<Checkpoint> {
     const lineageId = input?.lineageId ?? job.id;
     const dir = join(
@@ -812,7 +836,7 @@ export class SnowModel {
     const drop = meltedThrough(run.met);
     if (drop) {
       await writeFile(snoPath, bareGroundSno(resort, point, to));
-      log?.push({
+      log?.restarts.push({
         pointId: point.id,
         scenario: chain.scenario,
         at: to.toISOString(),
@@ -982,6 +1006,16 @@ function runFiles(run: PointRunResult, from: Date, to: Date): RunFiles {
 
 // One restart per point, scenario, time and reason: the managed chain's
 // trial runs can repeat a day.
+function uniqueFallbacks(log: FallbackLog): FallbackLog {
+  const seen = new Map<string, FallbackLog[number]>();
+  for (const f of log)
+    seen.set(`${f.pointId}|${f.scenario}|${f.from}|${f.to}`, f);
+  return [...seen.values()].sort(
+    (a, b) =>
+      a.from.localeCompare(b.from) || a.pointId.localeCompare(b.pointId),
+  );
+}
+
 function uniqueRestarts(log: RestartLog): RestartLog {
   const seen = new Map<string, RestartLog[number]>();
   for (const r of log)

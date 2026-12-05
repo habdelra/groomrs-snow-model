@@ -133,8 +133,9 @@ export type Column = z.infer<typeof Column>;
 // What the managed chain did at one model point, returned with a result.
 export const ManagedPoint = z.object({
   // The managed (machine snow and grooming) column over the window. Machine
-  // snow can outlast the natural column.
-  column: Column,
+  // snow can outlast the natural column. Absent on results made before it
+  // was added.
+  column: Column.optional(),
   // Depth of the undisturbed snowpack at the same time, for comparison.
   naturalSnowDepthCm: z.number().describe('cm at the checkpoint'),
   // The first day the managed chain covers; earlier observations are stored
@@ -341,8 +342,9 @@ export const PointResult = z.object({
     ),
   }),
   // The natural (weather-only) snow column over the window, on every result.
-  // On a managed result the managed column is in managed.column.
-  column: Column,
+  // On a managed result the managed column is in managed.column. Absent on
+  // results made before it was added.
+  column: Column.optional(),
   // Present on a managed result: what was applied at this point.
   managed: ManagedPoint.optional(),
 });
@@ -374,16 +376,32 @@ export const ResultDocument = z.object({
     // Snow columns this job dropped to bare ground: a saved state that had
     // melted through the column threshold, or a run restarted after SNOWPACK
     // failed on a thin snowpack.
-    bareGroundRestarts: z.array(
-      z.object({
-        pointId: z.string(),
-        scenario: z.enum(['natural', 'managed']),
-        at: isoTime,
-        snowDepthCm: z.number().describe('cm dropped'),
-        reason: z.enum(['below_threshold', 'model_diverged']),
-        message: z.string().nullable(),
-      }),
-    ),
+    bareGroundRestarts: z
+      .array(
+        z.object({
+          pointId: z.string(),
+          scenario: z.enum(['natural', 'managed']),
+          at: isoTime,
+          snowDepthCm: z.number().describe('cm dropped'),
+          reason: z.enum(['below_threshold', 'model_diverged']),
+          message: z.string().nullable(),
+        }),
+      )
+      .optional(),
+    // Runs this job repeated with ATMOSPHERIC_STABILITY = NEUTRAL after
+    // SNOWPACK's computation failed on a column too deep to drop.
+    stabilityFallbacks: z
+      .array(
+        z.object({
+          pointId: z.string(),
+          scenario: z.enum(['natural', 'managed']),
+          from: isoTime,
+          to: isoTime,
+          stability: z.literal('NEUTRAL'),
+          message: z.string(),
+        }),
+      )
+      .optional(),
   }),
   points: z.array(PointResult),
   dataGaps: z.array(DataGap),

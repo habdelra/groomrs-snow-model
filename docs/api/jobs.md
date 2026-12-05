@@ -110,7 +110,7 @@ For `weather_coverage`, `error.details` is an array:
 
 Failed jobs aren't retried automatically. Resubmit with a new idempotency key.
 
-A refresh never fails because a point's snow column has gone. A point that has melted out completes with [`column.state`](result-document.md#column) `melted_out`. A point where SNOWPACK's computation fails (`Temperature out of bound at beginning of iteration!`) completes as `not_modelled`, with its weather but no modelled snow, and the other points still run. On a column thinner than 5 cm the run restarts from bare ground instead (see [Bare-ground restarts](result-document.md#bare-ground-restarts)). An initialize has no result to report it in, so a failed computation on a deeper column during a spin-up still fails it with `error`.
+No job fails because a point's snow column has gone or SNOWPACK's computation fails on it. A point that has melted out completes with [`column.state`](result-document.md#column) `melted_out`. A failed computation is recovered from: on a column thinner than 5 cm the run restarts from bare ground; on a deeper one it is repeated with neutral atmospheric stability; and a run that saves state (an initialize's spin-up, a refresh's advance, a managed day) restarts from bare ground if that fails too, so the season's state keeps moving (see [Bare-ground restarts](result-document.md#bare-ground-restarts)). Only a forecast that still fails is reported as `not_modelled`, with its weather but no modelled snow, and the other points still run.
 
 ## Managed refreshes
 

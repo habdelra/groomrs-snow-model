@@ -94,18 +94,32 @@ export function notModelledColumn(
   };
 }
 
+// Share of its water a column must have lost, since the last hour it was at
+// or above the threshold, to count as melted. Settlement and grooming shrink
+// a column at the same SWE; only melt (and a little sublimation) takes water
+// out of it.
+export const MELT_SWE_LOSS_FRACTION = 0.25;
+
 // True when a run's column melted through the threshold and some snow is
-// left: it reached the threshold at some hour and ends below it, above zero.
-// Such a state is saved as bare ground, so the next run starts clean instead
-// of carrying a degenerate few-centimetre column forward.
+// left: it reached the threshold at some hour, ends below it (above zero),
+// and has lost at least MELT_SWE_LOSS_FRACTION of its snow water equivalent
+// since that hour. Depth alone is not enough: fresh snow or machine snow that
+// settles from 6 to 4.5 cm keeps all its water and must not be dropped. Such
+// a melted state is saved as bare ground, so the next run starts clean
+// instead of carrying a degenerate few-centimetre column forward.
 export function meltedThrough(
-  met: DepthHour[],
+  met: Array<Pick<MetHour, 'time' | 'snowDepthCm' | 'sweMm'>>,
   thresholdCm = COLUMN_THRESHOLD_CM,
 ): boolean {
-  const rows = depths(met);
+  const rows = met.filter((h) => h.snowDepthCm !== null);
   const last = rows.at(-1);
-  if (!last || last.cm >= thresholdCm || last.cm <= 0) return false;
-  return rows.some((r) => r.cm >= thresholdCm);
+  if (!last || last.snowDepthCm! >= thresholdCm || last.snowDepthCm! <= 0)
+    return false;
+  const lastAbove = rows.findLast((r) => r.snowDepthCm! >= thresholdCm);
+  if (!lastAbove) return false;
+  if (lastAbove.sweMm === null || last.sweMm === null || lastAbove.sweMm <= 0)
+    return false;
+  return last.sweMm <= lastAbove.sweMm * (1 - MELT_SWE_LOSS_FRACTION);
 }
 
 // Where to restart a run whose computation failed, and the depth there: the

@@ -102,3 +102,26 @@ test('a managed run adds grooming and a resampling rule for machine snow', () =>
     /\[Interpolations1D\]\nPSUM_TECH::resample = nearest\nPSUM_TECH::nearest::extrapolate = true/,
   );
 });
+
+test('a fallback run swaps only the stability scheme', () => {
+  const base = {
+    station: 'BASE',
+    inputDir: '/i',
+    outputDir: '/o',
+    profileIntervalHours: 3,
+  };
+  const normal = renderIni(readIniTemplate(), base);
+  const neutral = renderIni(readIniTemplate(), {
+    ...base,
+    stability: 'NEUTRAL',
+  });
+  assert.match(normal, /^ATMOSPHERIC_STABILITY = MO_MICHLMAYR$/m);
+  assert.match(neutral, /^ATMOSPHERIC_STABILITY = NEUTRAL$/m);
+  assert.equal(
+    neutral,
+    normal.replace(
+      'ATMOSPHERIC_STABILITY = MO_MICHLMAYR',
+      'ATMOSPHERIC_STABILITY = NEUTRAL',
+    ),
+  );
+});

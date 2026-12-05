@@ -76,6 +76,7 @@ All numbers are metric and name their unit (see [Units](overview.md#units)). Fie
 | `observationsThrough` | string \| null | Managed results only (absent on natural ones). The latest `through` any observation batch for the resort stated when the result was made: you had sent everything observed up to here. `null` if the resort has no batches. |
 | `managedRulesVersion` | string         | Managed results only. Names the version of the rules that turn observations into grooming and machine snow, for example `managed/2`. It changes when a rule changes what the same observations produce.                     |
 | `bareGroundRestarts`  | array          | Snow columns this job dropped to bare ground. See [Bare-ground restarts](#bare-ground-restarts). Usually empty. Absent on results made before it was added.                                                                 |
+| `stabilityFallbacks`  | array          | Runs this job repeated with neutral atmospheric stability after a failed computation. See [Bare-ground restarts](#bare-ground-restarts). Usually empty. Absent on results made before it was added.                         |
 
 ### Scenarios
 
@@ -114,7 +115,7 @@ Whether the point has a usable snow column over the window: the modelled snow de
 
 `points[].column` describes the **natural** snowpack (weather only), on natural and managed results alike. On a managed result the managed snowpack (machine snow and grooming) has its own, [`managed.column`](#managed), with the same fields: machine snow often outlasts the natural column.
 
-Example: El Colorado on 5 December 2026, two months after its season closed, a 120-hour refresh (result `99fe4364-…`):
+Example: El Colorado's base two months after its season closed, a 120-hour refresh (result `99fe4364-…`):
 
 ```json
 "column": {
@@ -138,20 +139,20 @@ Example: El Colorado on 5 December 2026, two months after its season closed, a 1
 | `reason`         | string \| null | The physical cause when `state` is not `present`: `below_threshold` for `melted_out`, `model_diverged` for `not_modelled`. `null` when `present`.                                                                                                                                                                                                                                           |
 | `message`        | string \| null | A short detail for people, not for parsing: the hours and the greatest depth for `melted_out`, SNOWPACK's error line for `not_modelled`. `null` when `present`.                                                                                                                                                                                                                             |
 
-**Why 5 cm.** Below about 5 cm a modelled column is snow in name only. This service models snow lying on unfrozen ground (a constant 0 °C ground surface, no soil model), so a few centimetres melt from below within days, and real ground roughness (rocks, grass, tussocks) pokes through that little snow. It is also the regime in which SNOWPACK's surface energy balance can fail to converge on a melting snowpack of a centimetre or two (issue #11). 5 cm is far below any depth a resort would run lifts on, so a point above it is not claimed to be skiable. It only separates "some snow" from "essentially bare". There is no "for N hours" rule: `melted_out` needs every hour of the window below the threshold, and one hour at or above it is enough for `present`.
+**Why 5 cm.** Below about 5 cm a modelled column is snow in name only. This service models snow lying on unfrozen ground (a constant 0 °C ground surface, no soil model), so a few centimetres melt from below within days, and real ground roughness (rocks, grass, tussocks) pokes through that little snow. It is also the regime in which SNOWPACK's surface energy balance can fail to converge on a melting snowpack of a centimetre or two. 5 cm is far below any depth a resort would run lifts on, so a point above it is not claimed to be skiable. It only separates "some snow" from "essentially bare". There is no "for N hours" rule: `melted_out` needs every hour of the window below the threshold, and one hour at or above it is enough for `present`.
 
 **Reading it.** `present` with a `meltedOutAt` inside the window means the column is forecast to melt out before `window.to`; `present` with `snowDepthCm` below `thresholdCm` means it builds during the window (a forecast storm on bare ground). A long window two months after a closing can be `present` only because of one forecast storm, so look at `snowDepthCm`, `maxSnowDepthCm` and `meltedOutAt` together, or at `met` itself.
 
-**`not_modelled`.** SNOWPACK stopped on a failed computation (its log says `Temperature out of bound at beginning of iteration!` / `Snowpack computation not completed`) for a column deeper than `thresholdCm`, so there is no modelled snow for the point. The point still has its full `forcing` (hourly weather for the window), and `met` and `profiles` are empty arrays. `files` names the run that failed (its log is downloadable) and `files.runs` is empty. `state` is the last state that could be saved. The same failure on a column thinner than `thresholdCm` does not make a point `not_modelled`; the run restarts from bare ground instead (see [Bare-ground restarts](#bare-ground-restarts)).
+**`not_modelled`.** SNOWPACK's computation failed (its log says `Temperature out of bound at beginning of iteration!` / `Snowpack computation not completed`) on a forecast run over a column deeper than `thresholdCm`, and running it again with neutral atmospheric stability failed too, so there is no modelled snow for the point. The point still has its full `forcing` (hourly weather for the window), and `met` and `profiles` are empty arrays. `files` names the run that failed (its log is downloadable) and `files.runs` is empty. `state` is the saved state the forecast started from. Only a forecast can end this way: a run that saves state always finishes (see [Bare-ground restarts](#bare-ground-restarts)), so the next refresh models the point again.
 
-Results made before `column` was added don't have it.
+Results made before `column` was added don't have it, and the schema marks it optional.
 
 ### Bare-ground restarts
 
-A snowpack that has melted below the threshold carries no usable snow, and keeping a centimetre or two of it in the model only invites SNOWPACK's numerics to fail. So the service drops it to bare ground in two cases, and the next snowfall builds a new column from there:
+A snowpack that has melted below the threshold carries no usable snow, and keeping a centimetre or two of it in the model only invites SNOWPACK's numerics to fail. So the service drops it to bare ground, and the next snowfall builds a new column from there:
 
-- **`below_threshold`**: a run that ends a saved state (the advance to `window.from`, a spin-up, or a day of the managed chain) melted the column through `thresholdCm`: it reached the threshold at some hour and ends below it with some snow left. The state is saved as bare ground at that time. Snow that has never reached the threshold (early-season snow, a first hour of machine snow) is kept.
-- **`model_diverged`**: a run failed on a failed computation with less than `thresholdCm` of snow at the last hour before the failure. It restarts from bare ground at that hour, and the result carries both runs' hours.
+- **`below_threshold`**: a run that ends a saved state (the advance to `window.from`, a spin-up, or a day of the managed chain) **melted** the column through `thresholdCm`: it reached the threshold at some hour, ends below it with some snow left, and has lost at least a quarter of its snow water equivalent since that hour. The state is saved as bare ground at that time. Depth alone is not enough: snow that only settles or is groomed below the threshold keeps its water and is kept, as is snow that never reached the threshold (early-season snow, a first hour of machine snow).
+- **`model_diverged`**: a run's computation failed. With less than `thresholdCm` of snow at the last hour before the failure, the run restarts from bare ground at that hour, and the result carries both runs' hours. On a deeper column the run is first repeated with neutral atmospheric stability (listed in `stabilityFallbacks`, below). If that fails too, a run that saves state still restarts from bare ground at that hour, so the season's state always moves on and a later refresh is not stuck on the same failing hours; `snowDepthCm` then shows the real column that was lost. A forecast reports the point [`not_modelled`](#column) instead.
 
 `provenance.bareGroundRestarts` lists the ones this job made. Restarts in earlier jobs (a spin-up, earlier refreshes) shaped the saved state but aren't listed; `column.meltedOutAt` still says when the column went.
 
@@ -163,6 +164,17 @@ A snowpack that has melted below the threshold carries no usable snow, and keepi
 | `snowDepthCm` | number         | The depth dropped, cm.                                                                      |
 | `reason`      | string         | `below_threshold` or `model_diverged`, as above.                                            |
 | `message`     | string \| null | SNOWPACK's error line for `model_diverged`, `null` otherwise.                               |
+
+`provenance.stabilityFallbacks` lists the runs this job repeated with `ATMOSPHERIC_STABILITY = NEUTRAL` (SNOWPACK's neutral surface layer, the setting of SLF's operational example) after the computation failed on a column too deep to drop. The repeated run starts from the same state over the same span, so the column is kept. Usually empty; absent on older results.
+
+| Field       | Type   | Description                                         |
+| ----------- | ------ | --------------------------------------------------- |
+| `pointId`   | string | The point.                                          |
+| `scenario`  | string | `natural` or `managed`.                             |
+| `from`      | string | UTC. Start of the repeated run.                     |
+| `to`        | string | UTC. End of the repeated run.                       |
+| `stability` | string | Always `NEUTRAL`.                                   |
+| `message`   | string | SNOWPACK's error line from the attempt that failed. |
 
 ### Time series alignment
 

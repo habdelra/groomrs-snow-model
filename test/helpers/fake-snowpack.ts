@@ -1,17 +1,34 @@
 #!/usr/bin/env node
-// A stand-in for the SNOWPACK CLI (`snowpack -c io.ini -e <end>`), for unit
-// tests of how a failed computation is handled. Run from a run directory:
+// A stand-in for the SNOWPACK CLI (`snowpack -c io.ini -e <end>`), for tests
+// of how failed computations are handled. Run from a run directory. Output
+// uses the header of a real failed run (test/fixtures/diverged), so the
+// service parses it like real SNOWPACK output.
 //
-// - With snow in the input .sno, it replays a real failure: it writes the
-//   partial output of test/fixtures/diverged (Blue Mountain summit, a ~1 cm
-//   snowpack, failing at 2025-12-01T21:15), prints its log and exits 1.
-//   FAKE_SNOWPACK_DEPTH_FACTOR scales the snow depth it writes, to make the
-//   same failure happen on a deep column.
-// - From bare ground, it "succeeds": an hourly series of zero depth from the
-//   .sno's ProfileDate to the end, and a final .sno.
+// Replay mode (no FAKE_SNOWPACK_PLAN):
+// - With snow in the input .sno, it replays a real failure: the partial
+//   output of Blue Mountain summit (a ~1 cm snowpack failing at
+//   2025-12-01T21:15), its log, exit 1. FAKE_SNOWPACK_DEPTH_FACTOR scales the
+//   depth to make it a deep column.
+// - A run with ATMOSPHERIC_STABILITY = NEUTRAL succeeds unless
+//   FAKE_SNOWPACK_NEUTRAL_FAILS is set, with FAKE_SNOWPACK_SUCCESS_CM of snow.
+// - From bare ground it succeeds with zero depth.
+//
+// Plan mode (FAKE_SNOWPACK_PLAN = JSON of { STATION: Plan }), for whole jobs:
+// a run succeeds with `cm` of snow throughout (`melt`: falling from `cm` to
+// 2 cm while losing most of its water). With `fail` it fails six hours in
+// when the input .sno has snow: on forecast runs (profiles on) for
+// 'forecast', on every run for 'always'; NEUTRAL stability succeeds unless
+// `neutralFails`.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+interface Plan {
+  cm: number;
+  melt?: boolean;
+  fail?: 'forecast' | 'always';
+  neutralFails?: boolean;
+}
 
 const FIXTURES = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -23,22 +40,95 @@ const args = process.argv.slice(2);
 const end = args[args.indexOf('-e') + 1]!;
 const ini = readFileSync(args[args.indexOf('-c') + 1]!, 'utf8');
 const station = /^STATION1 = (\S+)/m.exec(ini)![1]!;
-const sno = readFileSync(join('input', `${station}.sno`), 'utf8');
+const neutral = /^ATMOSPHERIC_STABILITY = NEUTRAL$/m.test(ini);
+const forecast = /^PROF_WRITE = true$/m.test(ini);
+const snoPath = join('input', `${station}.sno`);
+const sno = readFileSync(snoPath, 'utf8');
 const profileDate = /^ProfileDate\s*=\s*(\S+)/m.exec(sno)![1]!;
 const layers = Number(/^nSnowLayerData\s*=\s*(\d+)/m.exec(sno)![1]);
 
 const partial = readFileSync(join(FIXTURES, 'bm-summit-partial.smet'), 'utf8');
 const [head, data] = partial.split('[DATA]\n') as [string, string];
 const fields = /^fields\s*=\s*(.+)$/m.exec(head)![1]!.trim().split(/\s+/);
-const hs = fields.indexOf('HS_mod');
+const multipliers = /^units_multiplier\s*=\s*(.+)$/m
+  .exec(head)![1]!
+  .trim()
+  .split(/\s+/)
+  .map(Number);
+const HS = fields.indexOf('HS_mod');
+const SWE = fields.indexOf('SWE');
 const rows = data.trim().split('\n');
+const template = rows[0]!.trim().split(/\s+/);
 const out = join('output', `${station}_run.smet`);
+const HOUR = 3_600_000;
+const at = (s: string) => new Date(`${s}:00Z`).getTime();
 
-if (layers > 0) {
+// One output row: depth in cm and SWE in mm, written in the header's units.
+function row(t: number, cm: number, sweMm: number): string {
+  const cols = [...template];
+  cols[0] = new Date(t).toISOString().slice(0, 19);
+  cols[HS] = String(cm / 100 / multipliers[HS]!);
+  cols[SWE] = String(sweMm / multipliers[SWE]!);
+  return cols.join(' ');
+}
+
+function succeed(series: (t: number, f: number) => [number, number]) {
+  const lines: string[] = [];
+  const t0 = at(profileDate);
+  const t1 = at(end);
+  for (let t = t0; t <= t1; t += HOUR)
+    lines.push(row(t, ...series(t, t1 > t0 ? (t - t0) / (t1 - t0) : 1)));
+  writeFileSync(out, `${head}[DATA]\n${lines.join('\n')}\n`);
+  const [lastCm] = series(t1, 1);
+  writeFileSync(
+    join('output', `${station}_run.sno`),
+    sno
+      .replace(/^ProfileDate\s*=.*$/m, `ProfileDate      = ${end}`)
+      .replace(
+        /^nSnowLayerData\s*=.*$/m,
+        `nSnowLayerData   = ${lastCm > 0 ? 1 : 0}`,
+      ),
+  );
+}
+
+function fail(line: string) {
+  process.stdout.write(`[E] [${line}`);
+  process.exit(1);
+}
+
+const planText = process.env.FAKE_SNOWPACK_PLAN;
+if (planText) {
+  const plan = (JSON.parse(planText) as Record<string, Plan>)[station] ?? {
+    cm: 0,
+  };
+  const failing =
+    layers > 0 &&
+    (plan.fail === 'always' || (plan.fail === 'forecast' && forecast)) &&
+    (!neutral || plan.neutralFails);
+  if (failing) {
+    const t0 = at(profileDate);
+    const lines = [0, 1, 2, 3, 4, 5, 6].map((h) =>
+      row(t0 + h * HOUR, plan.cm, plan.cm * 3),
+    );
+    writeFileSync(out, `${head}[DATA]\n${lines.join('\n')}\n`);
+    const ts = new Date(t0 + 6 * HOUR + 15 * 60_000).toISOString().slice(0, 19);
+    fail(
+      `${ts}] [Snowpack.cc:998] Temperature out of bound at beginning of iteration!\n[E] [${ts}] [Snowpack.cc:2170] Snowpack computation not completed\n`,
+    );
+  }
+  succeed((_t, f) =>
+    plan.melt
+      ? [plan.cm + (2 - plan.cm) * f, plan.cm * 3 + (1 - plan.cm * 3) * f]
+      : [plan.cm, plan.cm * 3],
+  );
+  process.exit(0);
+}
+
+if (layers > 0 && !(neutral && !process.env.FAKE_SNOWPACK_NEUTRAL_FAILS)) {
   const factor = Number(process.env.FAKE_SNOWPACK_DEPTH_FACTOR ?? '1');
   const scaled = rows.map((r) => {
     const cols = r.trim().split(/\s+/);
-    cols[hs] = String(Number(cols[hs]) * factor);
+    cols[HS] = String(Number(cols[HS]) * factor);
     return cols.join(' ');
   });
   writeFileSync(out, `${head}[DATA]\n${scaled.join('\n')}\n`);
@@ -47,21 +137,5 @@ if (layers > 0) {
   );
   process.exit(1);
 }
-
-const template = rows[0]!.trim().split(/\s+/);
-const lines: string[] = [];
-for (
-  let t = new Date(`${profileDate}:00Z`).getTime();
-  t <= new Date(`${end}:00Z`).getTime();
-  t += 3_600_000
-) {
-  const cols = [...template];
-  cols[0] = new Date(t).toISOString().slice(0, 19);
-  cols[hs] = '0';
-  lines.push(cols.join(' '));
-}
-writeFileSync(out, `${head}[DATA]\n${lines.join('\n')}\n`);
-writeFileSync(
-  join('output', `${station}_run.sno`),
-  sno.replace(/^ProfileDate\s*=.*$/m, `ProfileDate      = ${end}`),
-);
+const cm = layers > 0 ? Number(process.env.FAKE_SNOWPACK_SUCCESS_CM ?? '0') : 0;
+succeed(() => [cm, cm * 3]);

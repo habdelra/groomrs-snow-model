@@ -105,6 +105,7 @@ test('a thin column that never reached the threshold is not dropped', () => {
   const met = [0, 1.5, 3.4, 3.2].map((cm, i) => ({
     time: `2026-11-20T0${i}:00:00.000Z`,
     snowDepthCm: cm,
+    sweMm: cm * 3,
   }));
   assert.equal(meltedThrough(met), false);
   assert.equal(meltedOutAt(met, null), null);
@@ -115,4 +116,21 @@ test('a thin column that never reached the threshold is not dropped', () => {
   });
   assert.equal(column.state, 'melted_out');
   assert.equal(column.meltedOutAt, null);
+});
+
+test('a column that only settles below the threshold is not dropped', () => {
+  // A 6 cm storm (or two hours of machine snow, groomed) settling to 4.5 cm
+  // overnight keeps all its water: that is not melt.
+  const met = [6, 5.6, 5.2, 4.9, 4.7, 4.5].map((cm, i) => ({
+    time: `2026-11-20T0${i}:00:00.000Z`,
+    snowDepthCm: cm,
+    sweMm: 6.2,
+  }));
+  assert.equal(meltedThrough(met), false);
+  // Losing a little water to sublimation doesn't make it melt either.
+  met.at(-1)!.sweMm = 5.9;
+  assert.equal(meltedThrough(met), false);
+  // Losing a quarter of it does.
+  met.at(-1)!.sweMm = 4.6;
+  assert.equal(meltedThrough(met), true);
 });
