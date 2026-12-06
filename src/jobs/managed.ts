@@ -106,6 +106,25 @@ export interface ManagedOutcome {
   machineSnowHours: Set<string>;
 }
 
+// Why a reported base-depth reading after the chain's start (`t0`) and up to
+// the day after `target` can't be answered by a refresh that brings the chain
+// to `target`, or null when it can. A reading is compared at the end of its
+// UTC day, or at the target when that day is not over yet, and its machine
+// snow goes on the days before that. 'no_days_before': it would be compared at
+// the chain's start itself, so no day before it can take machine snow. This is
+// a reading on the day a season was initialized; initializing with an earlier
+// asOf leaves room for it. Readings after the day following the target are
+// after asOf, outside what an as-of refresh reads, and aren't reasons.
+export function unappliedReason(
+  validFrom: Date,
+  t0: Date,
+  target: Date,
+): 'no_days_before' | null {
+  const end = ceilUtcDay(validFrom);
+  const compareAt = end > target ? target : end;
+  return compareAt <= t0 ? 'no_days_before' : null;
+}
+
 function ceilUtcDay(d: Date): Date {
   const start = startOfUtcDay(d);
   return start.getTime() === d.getTime() ? start : addDays(start, 1);
@@ -238,9 +257,10 @@ export async function advanceManaged(
     };
   };
 
-  // Base-depth readings for this point, each compared at the end of the UTC
-  // day it was reported in, or at the target when that day is not over yet.
-  const readings = observations
+  // Base-depth readings for this point between the chain's start and the day
+  // after the target, each compared at the end of the UTC day it was reported
+  // in, or at the target when that day is not over yet.
+  const candidates = observations
     .filter(
       (o) =>
         o.kind === 'base_depth' &&
@@ -254,8 +274,20 @@ export async function advanceManaged(
     .map((o) => {
       const end = ceilUtcDay(o.validFrom);
       return { obs: o, compareAt: end > target ? target : end };
-    })
-    .filter((r) => r.compareAt > t0)
+    });
+  // Those this refresh can't answer are reported, never dropped silently.
+  const unapplied: ManagedOutcome['applied']['unappliedBaseDepth'] = [];
+  for (const r of candidates) {
+    const reason = unappliedReason(r.obs.validFrom, t0, target);
+    if (reason)
+      unapplied.push({
+        observationKey: r.obs.key,
+        validFrom: r.obs.validFrom.toISOString(),
+        reason,
+      });
+  }
+  const readings = candidates
+    .filter((r) => !unappliedReason(r.obs.validFrom, t0, target))
     .sort(
       (a, b) =>
         a.compareAt.getTime() - b.compareAt.getTime() ||
@@ -395,6 +427,7 @@ export async function advanceManaged(
         readAsReason: r.readAsReason,
         note: r.note,
       })),
+      unappliedBaseDepth: unapplied,
     },
   };
 }

@@ -24,7 +24,7 @@ A refresh is managed when the resort has observations for the season, unless the
 
 **Managed snow outlasts natural snow.** Machine snow is laid deep and dense on the runs that open first, so at the end of a season (or after a warm spell early on) the managed column can still be there when the natural one has melted out. A result therefore reports two snow columns per point: `points[].column` for the natural snowpack and `points[].managed.column` for the managed one (see [`column`](api/result-document.md#column)). Each says `present`, `melted_out` or `not_modelled` on its own, against the same 5 cm threshold, and a column that melts through it is dropped to bare ground in that chain only. Whether open runs mean the season goes on is the caller's call.
 
-The managed chain starts at the spin-up state. Observations dated before it are stored but not applied. To apply a longer history, initialize the season with an earlier `asOf`.
+The managed chain starts at the spin-up state. Observations dated before it are stored but not applied. To apply a longer history, initialize the season with an earlier `asOf`. A base-depth reading on the spin-up's own UTC day has no earlier day to place machine snow on, so it isn't answered either; a refresh lists it in `managed.unappliedBaseDepth` with reason `no_days_before`. When a resort reports base depth on the day it is set up, initialize with an `asOf` up to 14 days earlier.
 
 ## How each observation is used
 

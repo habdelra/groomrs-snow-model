@@ -402,6 +402,7 @@ Example: Blue Mountain's summit, a managed refresh for 20 February 2026 with `sn
     },
     "…"
   ],
+  "unappliedBaseDepth": [],
   "forecast": {
     "today": {
       "status": "observed",
@@ -433,6 +434,7 @@ The summit's `state.snowDepthCm` in the same result is 72.0 cm, against 20.1 cm 
 | `groomedNights`      | array  | Grooming passes applied before the window, oldest first. See below.                                                                                                                                                                                                                                                    |
 | `technicalSnow`      | array  | Machine snow added before the window, per UTC day. See below.                                                                                                                                                                                                                                                          |
 | `baseDepth`          | array  | How each base-depth reading was answered. See below.                                                                                                                                                                                                                                                                   |
+| `unappliedBaseDepth` | array  | Base-depth readings this refresh did not answer, and why. See below.                                                                                                                                                                                                                                                   |
 | `forecast`           | object | Grooming and machine snow assumed inside the window. See below.                                                                                                                                                                                                                                                        |
 
 #### `groomedNights`
@@ -477,6 +479,16 @@ One entry per `reported` base-depth reading that applies to this point and falls
 | `readAsReason`     | string \| null | Why a gap is `weather_error`: `no_snowmaking` (`snowmakingSeason` is `"none"`), `outside_snowmaking_season` (the reading's day is outside `snowmakingSeason`), `after_storm` (10 mm or more of precipitation in the 72 hours before `comparedAt`, so the gap is more likely an under-called storm), `no_cold_hours` (no hour in the window was cold enough to make snow) or `no_machine_snow_to_take_back` (the model is deeper, with no machine snow to remove). `null` otherwise. Absent on results made before it was added. |
 
 Each reading is answered after the ones before it, so `modelledBeforeCm` already includes the earlier corrections and any snow or melt since.
+
+#### `unappliedBaseDepth`
+
+One entry per `reported` base-depth reading that applies to this point and falls after `appliedFrom`, up to the day after `asOf`'s day, but that this refresh did not answer, so such a reading is never left out without a word. Readings before `appliedFrom` are not listed: they are never applied (see `appliedFrom`). Nor are readings after `asOf`, which an as-of refresh doesn't read. Absent on results made before it was added.
+
+| Field            | Type   | Description                                                                                                                                                                                                                                                  |
+| ---------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `observationKey` | string | The reading's `key`.                                                                                                                                                                                                                                         |
+| `validFrom`      | string | The reading's `validFrom`.                                                                                                                                                                                                                                   |
+| `reason`         | string | `no_days_before`: the reading would be compared at `appliedFrom` itself, so there is no earlier day to place machine snow on. This is a reading on the day the season was initialized; initialize with an `asOf` up to 14 days earlier to leave room for it. |
 
 #### `forecast`
 
