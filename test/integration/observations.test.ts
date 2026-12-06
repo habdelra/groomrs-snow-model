@@ -38,6 +38,11 @@ interface ManagedPoint {
     };
   };
   technicalSnow: Array<{ day: string; hours: number; basis: string[] }>;
+  unappliedBaseDepth?: Array<{
+    observationKey: string;
+    validFrom: string;
+    reason: string;
+  }>;
   baseDepth: Array<{
     observationKey: string;
     comparedAt: string;
@@ -410,6 +415,8 @@ describe('observations and the managed snowpack', () => {
         assert.ok(
           Math.abs(reading.residualCm - (120 - reading.modelledAfterCm)) < 0.2,
         );
+        // Every reading with a depth was answered.
+        assert.deepEqual(m.unappliedBaseDepth, []);
         // The report with no depth on it asked for nothing.
         assert.ok(!m.baseDepth.some((b) => b.observationKey === KEY.noDepth));
 

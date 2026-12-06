@@ -248,6 +248,23 @@ export const ManagedPoint = z.object({
       note: z.string().nullable(),
     }),
   ),
+  // Reported base-depth readings for this point from `appliedFrom` to the end
+  // of asOf's UTC day that this refresh did not answer, and why:
+  // 'no_days_before' when the reading is on the chain's first day and the
+  // refresh's asOf is too, so no earlier day can take machine snow (the first
+  // refresh on a later UTC day answers it); 'at_chain_start' when the reading
+  // is at `appliedFrom` itself, which no refresh answers. Absent on results
+  // made before it was added, and on a point whose managed chain could not be
+  // modelled.
+  unappliedBaseDepth: z
+    .array(
+      z.object({
+        observationKey: z.string(),
+        validFrom: isoTime,
+        reason: z.enum(['no_days_before', 'at_chain_start']),
+      }),
+    )
+    .optional(),
 });
 export type ManagedPoint = z.infer<typeof ManagedPoint>;
 

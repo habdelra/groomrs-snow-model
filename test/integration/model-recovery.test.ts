@@ -17,7 +17,8 @@ import type {
 // stack's Postgres, and works in its own scratch database, so nothing here
 // touches the service's data. It pins down what a client can't easily
 // provoke: a point SNOWPACK cannot model, a deep-column failure while state
-// advances, and a melt-out carried from one saved state to the next.
+// advances, a melt-out carried from one saved state to the next, and a
+// base-depth reading the managed chain can't answer yet.
 
 const FAKE_SNOWPACK = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -46,6 +47,7 @@ const { SnowModel } = await import('../../src/jobs/model.ts');
 const { loadConfig } = await import('../../src/config.ts');
 const { parseResort } = await import('../../src/resorts/registry.ts');
 const { readIniTemplate } = await import('../../src/snowpack/config.ts');
+const { storeBatch } = await import('../../src/observations/store.ts');
 
 const dataDir = await mkdtemp(join(tmpdir(), 'snow-model-recovery-'));
 
@@ -126,6 +128,7 @@ async function run(
   plan: Plan,
   kind: 'initialize' | 'refresh',
   asOf: string,
+  scenario: 'natural' | 'managed' = 'natural',
 ): Promise<{ jobId: string; doc?: ResultDocument }> {
   process.env.FAKE_SNOWPACK_PLAN = JSON.stringify(plan);
   const { job } = await queue.createJob({
@@ -139,7 +142,7 @@ async function run(
       ...(kind === 'refresh'
         ? {
             horizonHours: 48,
-            scenario: 'natural',
+            scenario,
             groomingDefault: 'none',
             snowmakingForecast: 'none',
           }
@@ -286,5 +289,69 @@ describe('model recovery with a fake SNOWPACK', () => {
         'modelled snow depth stayed below 5 cm in all 49 hours of the window (max 0 cm)',
     });
     assert.equal(doc!.points[1]!.column!.state, 'present');
+  });
+
+  test('a base-depth reading on the setup day waits for the next UTC day, and one at the chain start is never answered', async () => {
+    const r = resort('recovery-unapplied');
+    const plan: Plan = { BASE: { cm: 30 }, SUMMIT: { cm: 30 } };
+    // The chain starts at 10 Jan 00:00 UTC.
+    await run(r, plan, 'initialize', '2026-01-10T06:00:00Z');
+    const reading = (key: string, validFrom: string) => ({
+      kind: 'base_depth' as const,
+      key,
+      skiDay: '2026-01-10',
+      status: 'reported' as const,
+      depthCm: 60,
+      location: 'resort' as const,
+      validFrom,
+      observedAt: '2026-01-10T12:00:00Z',
+      source: 'resort-website' as const,
+    });
+    await storeBatch(r, {
+      idempotencyKey: 'it/recovery-unapplied/1',
+      through: '2026-01-10T12:00:00Z',
+      observations: [
+        reading('it/unapplied/midday', '2026-01-10T12:00:00Z'),
+        reading('it/unapplied/midnight', '2026-01-10T00:00:00Z'),
+      ],
+    });
+    const listed = (doc: ResultDocument | undefined) =>
+      doc!.points[0]!.managed!.unappliedBaseDepth!.map((u) => [
+        u.observationKey,
+        u.reason,
+      ]);
+
+    // Refreshed the same UTC day: neither reading has a day before it.
+    const sameDay = await run(
+      r,
+      plan,
+      'refresh',
+      '2026-01-10T18:00:00Z',
+      'managed',
+    );
+    assert.deepEqual(listed(sameDay.doc), [
+      ['it/unapplied/midnight', 'at_chain_start'],
+      ['it/unapplied/midday', 'no_days_before'],
+    ]);
+    assert.deepEqual(sameDay.doc!.points[0]!.managed!.baseDepth, []);
+
+    // The next UTC day answers the midday reading; the midnight one stays out.
+    const nextDay = await run(
+      r,
+      plan,
+      'refresh',
+      '2026-01-11T06:00:00Z',
+      'managed',
+    );
+    assert.deepEqual(listed(nextDay.doc), [
+      ['it/unapplied/midnight', 'at_chain_start'],
+    ]);
+    assert.deepEqual(
+      nextDay.doc!.points[0]!.managed!.baseDepth.map((b) => [
+        b.observationKey,
+        b.comparedAt,
+      ]),
+      [['it/unapplied/midday', '2026-01-11T00:00:00.000Z']],
+    );
   });
 });

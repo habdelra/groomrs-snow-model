@@ -402,6 +402,7 @@ Example: Blue Mountain's summit, a managed refresh for 20 February 2026 with `sn
     },
     "…"
   ],
+  "unappliedBaseDepth": [],
   "forecast": {
     "today": {
       "status": "observed",
@@ -433,6 +434,7 @@ The summit's `state.snowDepthCm` in the same result is 72.0 cm, against 20.1 cm 
 | `groomedNights`      | array  | Grooming passes applied before the window, oldest first. See below.                                                                                                                                                                                                                                                    |
 | `technicalSnow`      | array  | Machine snow added before the window, per UTC day. See below.                                                                                                                                                                                                                                                          |
 | `baseDepth`          | array  | How each base-depth reading was answered. See below.                                                                                                                                                                                                                                                                   |
+| `unappliedBaseDepth` | array  | Base-depth readings this refresh did not answer, and why. See below.                                                                                                                                                                                                                                                   |
 | `forecast`           | object | Grooming and machine snow assumed inside the window. See below.                                                                                                                                                                                                                                                        |
 
 #### `groomedNights`
@@ -460,7 +462,7 @@ One entry per UTC day before the window that got machine snow, oldest first. Mac
 
 #### `baseDepth`
 
-One entry per `reported` base-depth reading that applies to this point and falls after `appliedFrom`, in the order they were worked through. The service never overwrites the snowpack with the resort's figure. It reads the gap as machine snow the model hasn't accounted for, and adds (or removes) whole hours of machine snow over the 14 days before the reading to close half of it. Gaps of 5 cm or less are left alone. A gap the resort can't have made, outside its `snowmakingSeason` or right after a storm, is read as weather error and adds nothing (`readAs`). See [Observations: base depth](../observations.md#base-depth).
+One entry per `reported` base-depth reading that applies to this point, from `appliedFrom` to the end of `asOf`'s UTC day, that this refresh did not answer. Every such reading is either answered in `baseDepth` or listed here. Readings before `appliedFrom` are not listed: they are never applied (see `appliedFrom`). Readings after `asOf`'s UTC day are not read. Absent on results made before it was added, and on a point whose managed chain could not be modelled.
 
 | Field              | Type           | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ------------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -477,6 +479,16 @@ One entry per `reported` base-depth reading that applies to this point and falls
 | `readAsReason`     | string \| null | Why a gap is `weather_error`: `no_snowmaking` (`snowmakingSeason` is `"none"`), `outside_snowmaking_season` (the reading's day is outside `snowmakingSeason`), `after_storm` (10 mm or more of precipitation in the 72 hours before `comparedAt`, so the gap is more likely an under-called storm), `no_cold_hours` (no hour in the window was cold enough to make snow) or `no_machine_snow_to_take_back` (the model is deeper, with no machine snow to remove). `null` otherwise. Absent on results made before it was added. |
 
 Each reading is answered after the ones before it, so `modelledBeforeCm` already includes the earlier corrections and any snow or melt since.
+
+#### `unappliedBaseDepth`
+
+One entry per `reported` base-depth reading that applies to this point and falls after `appliedFrom`, up to the day after `asOf`'s day, but that this refresh did not answer, so such a reading is never left out without a word. Readings before `appliedFrom` are not listed: they are never applied (see `appliedFrom`). Nor are readings after `asOf`, which an as-of refresh doesn't read. Absent on results made before it was added.
+
+| Field            | Type   | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ---------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `observationKey` | string | The reading's `key`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `validFrom`      | string | The reading's `validFrom`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `reason`         | string | `no_days_before`: the reading is on the chain's first UTC day and so is `asOf`, so the reading would be compared at `appliedFrom` itself, with no earlier day to place machine snow on. The first refresh whose `asOf` is on a later UTC day answers it; nothing needs to be re-sent. `at_chain_start`: the reading is at `appliedFrom` exactly (for example a date-level report sent as midnight UTC on the day the season was initialized). No refresh answers it; initialize with an earlier `asOf` to apply it. |
 
 #### `forecast`
 

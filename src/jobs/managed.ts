@@ -106,6 +106,32 @@ export interface ManagedOutcome {
   machineSnowHours: Set<string>;
 }
 
+// When a base-depth reading is compared with the chain: at the end of the UTC
+// day it was reported in, or at the target when that day is not over yet. Its
+// machine snow goes on the days before that.
+export function compareAtFor(validFrom: Date, target: Date): Date {
+  const end = ceilUtcDay(validFrom);
+  return end > target ? target : end;
+}
+
+// Why a reported base-depth reading from the chain's start (`t0`) up to the
+// end of the target's UTC day can't be answered by a refresh that brings the
+// chain to `target`, or null when it can.
+// - 'at_chain_start': the reading is at `t0` itself, the spin-up state, so no
+//   refresh can answer it. Only a season initialized with an earlier asOf can.
+// - 'no_days_before': the reading would be compared at `t0` because the
+//   target is still the chain's first day. The first refresh whose target is a
+//   later UTC day answers it.
+export type UnappliedReason = 'at_chain_start' | 'no_days_before';
+export function unappliedReason(
+  validFrom: Date,
+  t0: Date,
+  target: Date,
+): UnappliedReason | null {
+  if (validFrom.getTime() === t0.getTime()) return 'at_chain_start';
+  return compareAtFor(validFrom, target) <= t0 ? 'no_days_before' : null;
+}
+
 function ceilUtcDay(d: Date): Date {
   const start = startOfUtcDay(d);
   return start.getTime() === d.getTime() ? start : addDays(start, 1);
@@ -238,29 +264,37 @@ export async function advanceManaged(
     };
   };
 
-  // Base-depth readings for this point, each compared at the end of the UTC
-  // day it was reported in, or at the target when that day is not over yet.
-  const readings = observations
-    .filter(
-      (o) =>
-        o.kind === 'base_depth' &&
-        o.status === 'reported' &&
-        o.payload.kind === 'base_depth' &&
-        o.payload.depthCm !== undefined &&
-        o.validFrom > t0 &&
-        o.validFrom.getTime() < target.getTime() + DAY_MS &&
-        appliesToPoint(resort, point, o.payload),
+  // Base-depth readings for this point from the chain's start to the end of
+  // the target's UTC day. Those this refresh can't answer are reported, never
+  // dropped silently.
+  const unapplied: ManagedOutcome['applied']['unappliedBaseDepth'] = [];
+  const readings: { obs: StoredObservation; compareAt: Date }[] = [];
+  for (const o of observations) {
+    if (
+      o.kind !== 'base_depth' ||
+      o.status !== 'reported' ||
+      o.payload.kind !== 'base_depth' ||
+      o.payload.depthCm === undefined ||
+      o.validFrom < t0 ||
+      o.validFrom.getTime() >= target.getTime() + DAY_MS ||
+      !appliesToPoint(resort, point, o.payload)
     )
-    .map((o) => {
-      const end = ceilUtcDay(o.validFrom);
-      return { obs: o, compareAt: end > target ? target : end };
-    })
-    .filter((r) => r.compareAt > t0)
-    .sort(
-      (a, b) =>
-        a.compareAt.getTime() - b.compareAt.getTime() ||
-        a.obs.validFrom.getTime() - b.obs.validFrom.getTime(),
-    );
+      continue;
+    const reason = unappliedReason(o.validFrom, t0, target);
+    if (reason)
+      unapplied.push({
+        observationKey: o.key,
+        validFrom: o.validFrom.toISOString(),
+        reason,
+      });
+    else
+      readings.push({ obs: o, compareAt: compareAtFor(o.validFrom, target) });
+  }
+  readings.sort(
+    (a, b) =>
+      a.compareAt.getTime() - b.compareAt.getTime() ||
+      a.obs.validFrom.getTime() - b.obs.validFrom.getTime(),
+  );
 
   const resolutions: Resolution[] = [];
   const fromBaseDepth = new Set<string>();
@@ -395,6 +429,7 @@ export async function advanceManaged(
         readAsReason: r.readAsReason,
         note: r.note,
       })),
+      unappliedBaseDepth: unapplied,
     },
   };
 }
