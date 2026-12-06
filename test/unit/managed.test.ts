@@ -30,3 +30,16 @@ test("a reading after the chain's first day is answered", () => {
   // On the chain's first day, at the end of that day, which is after t0.
   assert.equal(unappliedReason(at('2026-12-01T08:00:00Z'), t0, target), null);
 });
+
+test('a reading at the chain start itself is never answered', () => {
+  // A date-level report sent as midnight UTC on the day the season was
+  // initialized: it is the spin-up state's own time, so no refresh, however
+  // late, has a day before it.
+  const t0 = at('2026-12-05T00:00:00Z');
+  for (const target of [
+    t0,
+    at('2026-12-06T00:00:00Z'),
+    at('2027-01-05T00:00:00Z'),
+  ])
+    assert.equal(unappliedReason(t0, t0, target), 'at_chain_start');
+});
