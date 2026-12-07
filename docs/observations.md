@@ -75,7 +75,7 @@ A gap the resort can't have made is not machine snow. The refresh's `snowmakingS
 
 - the resort makes no snow (`snowmakingSeason: "none"`);
 - the reading's day, in resort time, is outside the season;
-- 10 mm or more of precipitation that could have been snow (an hour with forecast snowfall, or air at or below +2 °C) fell in the 72 hours before the comparison: the model more likely under-called the storm. Warm rain doesn't count, so a rainstorm never hides machine snow.
+- 10 mm or more of precipitation that could have been snow fell in the 72 hours before the comparison: the model more likely under-called the storm. An hour at or below +2 °C counts in full; a warmer hour counts only the water in its forecast snowfall. Warm rain doesn't count, so a rainstorm never hides machine snow.
 
 Inside the season only in-season cold hours take machine snow. A gap where the model is deeper is still answered by taking machine snow back, whatever the season. Each reading's result says how it was read and why ([`readAs`, `readAsReason`](api/result-document.md#basedepth)). With no `snowmakingSeason` the service assumes snow can be made on any cold hour.
 

@@ -670,14 +670,20 @@ test('only precipitation that could have been snow counts toward a storm', () =>
       [
         hour('2026-12-05T04:00:00.000Z', 4, 1.5), // cold enough to be snow
         hour('2026-12-05T05:00:00.000Z', 4, 2), // at the limit
-        hour('2026-12-05T06:00:00.000Z', 4, 3, 0.4), // forecast snowfall
+        hour('2026-12-05T06:00:00.000Z', 4, 3, 0.4), // warm: only the snow's 0.4 mm
         hour('2026-12-05T07:00:00.000Z', 4, null), // no temperature
         hour('2026-12-05T08:00:00.000Z', 4, 2.1), // rain
       ],
       at,
     ),
-    16,
+    12.4,
   );
+  // A warm storm with a trace of snowfall each hour stays under the limit:
+  // the rain in those hours never counts.
+  const warmWithTrace = Array.from({ length: 10 }, (_, i) =>
+    hour(`2026-12-05T${String(i + 4).padStart(2, '0')}:00:00.000Z`, 6, 4, 0.1),
+  );
+  assert.equal(precipitationBefore(warmWithTrace, at), 1);
   assert.equal(STORM_SNOW_MAX_AIR_TEMP_C, 2);
   assert.equal(
     baseDepthWeatherError({
