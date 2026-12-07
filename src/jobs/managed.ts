@@ -337,7 +337,9 @@ export async function advanceManaged(
       weather,
     });
     const basisHash = createHash('sha256')
-      .update(`${before.hash}|${obs.id}|${JSON.stringify(season ?? null)}`)
+      .update(
+        `${before.hash}|${obs.id}|${JSON.stringify(season ?? null)}|${noMachineSnow ?? ''}`,
+      )
       .digest('hex')
       .slice(0, 24);
     let resolution = await loadResolution(

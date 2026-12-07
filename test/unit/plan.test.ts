@@ -17,6 +17,7 @@ import {
   precipitationBefore,
   STORM_LOOKBACK_HOURS,
   STORM_PRECIPITATION_MM,
+  STORM_SNOW_MAX_AIR_TEMP_C,
   SNOWMAKING_NIGHT_END_LOCAL_HOUR,
   DEFAULT_GROOMING_LOCAL_HOUR,
   precipitatingHours,
@@ -648,6 +649,47 @@ test('precipitation before a reading sums the storm lookback only', () => {
   );
   assert.equal(mm, 7.5);
   assert.ok(STORM_LOOKBACK_HOURS === 72 && STORM_PRECIPITATION_MM === 10);
+});
+
+test('only precipitation that could have been snow counts toward a storm', () => {
+  const at = new Date('2026-12-06T00:00:00Z');
+  const hour = (
+    time: string,
+    precipitationMm: number,
+    airTempC: number | null,
+    snowfallCm = 0,
+  ) => ({ time, precipitationMm, airTempC, snowfallCm }) as HourlyWeather;
+  // Phoenix Park, 5 Dec 2026: 40 mm of rain at +3 to +6 °C with no snowfall
+  // hid a 17 cm machine-made base as an under-called storm.
+  const warmRain = Array.from({ length: 10 }, (_, i) =>
+    hour(`2026-12-05T${String(i + 4).padStart(2, '0')}:00:00.000Z`, 4, 5.5),
+  );
+  assert.equal(precipitationBefore(warmRain, at), 0, 'warm rain is no storm');
+  assert.equal(
+    precipitationBefore(
+      [
+        hour('2026-12-05T04:00:00.000Z', 4, 1.5), // cold enough to be snow
+        hour('2026-12-05T05:00:00.000Z', 4, 2), // at the limit
+        hour('2026-12-05T06:00:00.000Z', 4, 3, 0.4), // forecast snowfall
+        hour('2026-12-05T07:00:00.000Z', 4, null), // no temperature
+        hour('2026-12-05T08:00:00.000Z', 4, 2.1), // rain
+      ],
+      at,
+    ),
+    16,
+  );
+  assert.equal(STORM_SNOW_MAX_AIR_TEMP_C, 2);
+  assert.equal(
+    baseDepthWeatherError({
+      readingAt: new Date('2026-12-05T00:00:00Z'),
+      compareAt: at,
+      season: { from: '10-15', to: '03-31' },
+      timeZone: 'Asia/Seoul',
+      weather: warmRain,
+    }),
+    null,
+    'a gap after a rainstorm can be machine snow',
+  );
 });
 
 test('a base-depth gap is weather error when the resort cannot have made the snow, judged on the reading’s own day', () => {

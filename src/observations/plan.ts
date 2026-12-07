@@ -51,6 +51,10 @@ export const BASE_DEPTH_WINDOW_DAYS = 14;
 // water) is read as snow the weather under-called, not as machine snow.
 export const STORM_LOOKBACK_HOURS = 72;
 export const STORM_PRECIPITATION_MM = 10;
+// Only precipitation that could have fallen as snow counts toward a storm: an
+// hour with forecast snowfall, or air at or below this (°C). Rain at +5 °C
+// can't be under-called snow, so a rainstorm never hides machine snow.
+export const STORM_SNOW_MAX_AIR_TEMP_C = 2;
 // Machine-snow hours a single day may carry.
 export const MAX_TECH_HOURS_PER_DAY = 14;
 // The least a predicted hour count is scaled down to.
@@ -133,7 +137,9 @@ export function baseDepthWeatherError(args: {
   return null;
 }
 
-// Water (mm) that fell in the STORM_LOOKBACK_HOURS before an instant.
+// Water (mm) that could have fallen as snow (see STORM_SNOW_MAX_AIR_TEMP_C)
+// in the STORM_LOOKBACK_HOURS before an instant. An hour with no temperature
+// counts.
 export function precipitationBefore(
   weather: HourlyWeather[],
   at: Date,
@@ -142,7 +148,11 @@ export function precipitationBefore(
   let mm = 0;
   for (const h of weather) {
     const t = Date.parse(h.time);
-    if (t > from && t <= at.getTime())
+    const couldBeSnow =
+      (h.snowfallCm ?? 0) > 0 ||
+      h.airTempC == null ||
+      h.airTempC <= STORM_SNOW_MAX_AIR_TEMP_C;
+    if (t > from && t <= at.getTime() && couldBeSnow)
       mm += Math.max(0, h.precipitationMm ?? 0);
   }
   return Math.round(mm * 10) / 10;
