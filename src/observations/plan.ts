@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { ModelPoint, Resort } from '../resorts/registry.ts';
+import { snowfallCmToMmWe } from '../units.ts';
 import type { HourlyWeather } from '../weather/open-meteo.ts';
+import { NEW_SNOW_DENSITY_KG_M3 } from '../weather/smet.ts';
 import type { StoredObservation } from './store.ts';
 
 // Turns stored observations into what SNOWPACK is given for each UTC day at
@@ -12,7 +14,9 @@ import type { StoredObservation } from './store.ts';
 // produces, so states built under older rules are not reused.
 // managed/2: a day that melts the column through COLUMN_THRESHOLD_CM is saved
 // as bare ground, and a day that fails on thin snow restarts from bare ground.
-export const MANAGED_RULES_VERSION = 'managed/3';
+// managed/4: only precipitation that could have been snow counts toward the
+// storm that reads a base-depth gap as weather error.
+export const MANAGED_RULES_VERSION = 'managed/4';
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -51,6 +55,11 @@ export const BASE_DEPTH_WINDOW_DAYS = 14;
 // water) is read as snow the weather under-called, not as machine snow.
 export const STORM_LOOKBACK_HOURS = 72;
 export const STORM_PRECIPITATION_MM = 10;
+// Only precipitation that could have fallen as snow counts toward a storm: all
+// of an hour's water at or below this air temperature (°C), and above it only
+// the water in its forecast snowfall. Rain at +5 °C can't be under-called
+// snow, so a rainstorm never hides machine snow.
+export const STORM_SNOW_MAX_AIR_TEMP_C = 2;
 // Machine-snow hours a single day may carry.
 export const MAX_TECH_HOURS_PER_DAY = 14;
 // The least a predicted hour count is scaled down to.
@@ -133,7 +142,9 @@ export function baseDepthWeatherError(args: {
   return null;
 }
 
-// Water (mm) that fell in the STORM_LOOKBACK_HOURS before an instant.
+// Water (mm) that could have fallen as snow (see STORM_SNOW_MAX_AIR_TEMP_C)
+// in the STORM_LOOKBACK_HOURS before an instant. An hour with no temperature
+// counts in full.
 export function precipitationBefore(
   weather: HourlyWeather[],
   at: Date,
@@ -142,8 +153,14 @@ export function precipitationBefore(
   let mm = 0;
   for (const h of weather) {
     const t = Date.parse(h.time);
-    if (t > from && t <= at.getTime())
-      mm += Math.max(0, h.precipitationMm ?? 0);
+    if (t <= from || t > at.getTime()) continue;
+    // Open-Meteo scales temperature to the point but not its rain/snow split,
+    // so in a warm hour only the snowfall's own water counts, as in the
+    // forcing (precipitationPhase in src/weather/smet.ts).
+    const warm = h.airTempC != null && h.airTempC > STORM_SNOW_MAX_AIR_TEMP_C;
+    mm += warm
+      ? snowfallCmToMmWe(Math.max(0, h.snowfallCm ?? 0), NEW_SNOW_DENSITY_KG_M3)
+      : Math.max(0, h.precipitationMm ?? 0);
   }
   return Math.round(mm * 10) / 10;
 }
