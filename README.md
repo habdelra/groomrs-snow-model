@@ -92,6 +92,7 @@ There is no build step. Node 24 runs the TypeScript directly (type stripping), s
 | `SNOWPACK_BIN`                      | `snowpack`              | SNOWPACK executable.                                                                                                                                                                      |
 | `SNOWPACK_TIMEOUT_MS`               | `900000`                | Per-run timeout.                                                                                                                                                                          |
 | `WORKER_ENABLED` / `WORKER_POLL_MS` | `true` / `1000`         | In-process job worker.                                                                                                                                                                    |
+| `WORKER_CONCURRENCY`                | `3`                     | Jobs the worker runs at once. Two jobs of one resort never run together.                                                                                                                  |
 | `SNOW_MODEL_API_KEY`                | –                       | Host-side only: the key the local tools, integration tests and `mise run tunnel` call with. In `.env`, written by `key:create --env`.                                                     |
 | `SNOW_MODEL_ADMIN_KEY`              | –                       | Host-side only, optional: a key with `can_add_resorts`, for adding resorts with `POST /v1/resorts`. In `.env`, written by `key:create --can-add-resorts --env-name SNOW_MODEL_ADMIN_KEY`. |
 | `NGROK_URL`                         | –                       | `mise run tunnel` only: the ngrok domain to serve on, such as `https://<name>.ngrok-free.app`.                                                                                            |
@@ -149,7 +150,7 @@ Open-Meteo (self-hosted, reads Open-Meteo's public S3 bucket)
 
 - **Model points** follow vertical drop: 1 point under 300 m, base and summit under 800 m, otherwise base, mid and summit.
 - **Seasons**: a northern season spans the new year (`2025/26`), a southern one is a calendar year. Spin-up starts `spinupDays` (default 75) before the typical opening, from bare ground.
-- **Jobs** live in Postgres and run one at a time in an in-process worker. A running job holds a lease. If the process dies, the lease lapses and the job is claimed again, resuming from the checkpoints it already saved.
+- **Jobs** live in Postgres and run in an in-process worker, up to `WORKER_CONCURRENCY` at once but never two of one resort together. A running job holds a lease. If the process dies, the lease lapses and the job is claimed again, resuming from the checkpoints it already saved.
 
 ## Data layout
 

@@ -5,37 +5,50 @@ import { claimNext, finishJob, renewLease } from './queue.ts';
 
 const LEASE_SECONDS = 60;
 
-// Polls Postgres for runnable jobs and runs them one at a time. A job's lease
-// is renewed while it runs; if this process dies, the lease lapses and the
-// job is claimed again (resuming from the checkpoints it already saved).
+// Polls Postgres for runnable jobs and runs up to `concurrency` of them at
+// once, each slot one job at a time; claimNext keeps two jobs of one resort
+// from running together. A job's lease is renewed while it runs; if this
+// process dies, the lease lapses and the job is claimed again (resuming from
+// the checkpoints it already saved).
 export class Worker {
   readonly #model: SnowModel;
   readonly #log: FastifyBaseLogger;
   readonly #pollMs: number;
+  readonly #concurrency: number;
   #stopped = false;
-  #loop: Promise<void> | undefined;
-  #wake: (() => void) | undefined;
+  #loops: Promise<void>[] | undefined;
+  readonly #wakes = new Set<() => void>();
+  // Resorts a slot of this worker is running, which claimNext skips.
+  readonly #running = new Set<string>();
 
-  constructor(model: SnowModel, log: FastifyBaseLogger, pollMs: number) {
+  constructor(
+    model: SnowModel,
+    log: FastifyBaseLogger,
+    pollMs: number,
+    concurrency = 1,
+  ) {
     this.#model = model;
     this.#log = log;
     this.#pollMs = pollMs;
+    this.#concurrency = Math.max(1, concurrency);
   }
 
   start(): void {
-    this.#loop ??= this.#run();
+    this.#loops ??= Array.from({ length: this.#concurrency }, () =>
+      this.#run(),
+    );
   }
 
-  // Skip the rest of the current poll interval, e.g. right after a job is
-  // created.
+  // Skip the rest of the current poll interval in every idle slot, e.g. right
+  // after a job is created.
   nudge(): void {
-    this.#wake?.();
+    for (const wake of [...this.#wakes]) wake();
   }
 
   async stop(): Promise<void> {
     this.#stopped = true;
     this.nudge();
-    await this.#loop;
+    await Promise.all(this.#loops ?? []);
   }
 
   async #run(): Promise<void> {
@@ -48,20 +61,22 @@ export class Worker {
       }
       if (!worked && !this.#stopped) {
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, this.#pollMs);
-          this.#wake = () => {
+          const wake = () => {
             clearTimeout(timer);
+            this.#wakes.delete(wake);
             resolve();
           };
+          const timer = setTimeout(wake, this.#pollMs);
+          this.#wakes.add(wake);
         });
-        this.#wake = undefined;
       }
     }
   }
 
   async #runOne(): Promise<boolean> {
-    const job = await claimNext(LEASE_SECONDS);
+    const job = await claimNext(LEASE_SECONDS, [...this.#running]);
     if (!job) return false;
+    this.#running.add(job.resortId);
     const log = this.#log.child({
       jobId: job.id,
       kind: job.kind,
@@ -99,6 +114,7 @@ export class Worker {
       }
     } finally {
       clearInterval(heartbeat);
+      this.#running.delete(job.resortId);
     }
     return true;
   }

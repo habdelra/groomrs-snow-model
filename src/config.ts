@@ -17,6 +17,7 @@ export interface Config {
   snowpackTimeoutMs: number;
   workerEnabled: boolean;
   workerPollMs: number;
+  workerConcurrency: number;
   serviceVersion: string;
 }
 
@@ -50,6 +51,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     snowpackTimeoutMs: int(env.SNOWPACK_TIMEOUT_MS, 15 * 60 * 1000),
     workerEnabled: bool(env.WORKER_ENABLED, true),
     workerPollMs: int(env.WORKER_POLL_MS, 1000),
+    // Jobs run at once, one per resort at most (see claimNext).
+    workerConcurrency: Math.max(1, int(env.WORKER_CONCURRENCY, 3)),
     serviceVersion: SERVICE_VERSION,
   };
 }
