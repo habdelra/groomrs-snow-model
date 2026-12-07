@@ -46,7 +46,12 @@ export async function buildServer(config: Config = loadConfig()) {
     iniTemplate,
     snowpackVersion: version ?? 'unknown',
   });
-  const worker = new Worker(model, app.log, config.workerPollMs);
+  const worker = new Worker(
+    model,
+    app.log,
+    config.workerPollMs,
+    config.workerConcurrency,
+  );
 
   registerAuth(app);
   await registerRoutes(app, {

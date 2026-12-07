@@ -18,7 +18,7 @@ queued ──► running ──► complete
 | `blocked`  | yes    | The job can't proceed until something outside it changes. `error.reason` says what. Never retried automatically. |
 | `failed`   | yes    | An unexpected error, or the job didn't finish after 3 attempts. `error.message` has the detail.                  |
 
-Jobs run **one at a time**, oldest first, so a job may stay `queued` while earlier ones run. If the service restarts mid-job, the job is picked up again and resumes from the checkpoints it already saved. Each pickup increments `attempts`. After 3 attempts that never finish, the job fails with reason `max_attempts`.
+Jobs of different resorts run side by side, up to `WORKER_CONCURRENCY` at once (3 by default), oldest first. Jobs of the **same resort run one at a time**, so a job stays `queued` while an earlier job of its resort runs, or while every slot is busy. If the service restarts mid-job, the job is picked up again and resumes from the checkpoints it already saved. Each pickup increments `attempts`. After 3 attempts that never finish, the job fails with reason `max_attempts`.
 
 ## Polling
 

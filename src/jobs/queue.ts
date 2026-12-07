@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { SnowmakingSeason } from '../observations/plan.ts';
 import type { PoolClient } from 'pg';
 import type { JobStatus } from '../contract/v1.ts';
-import { getPool, withClient } from '../db.ts';
+import { getPool, withClient, withTransaction } from '../db.ts';
 
 export type JobKind = 'initialize' | 'refresh';
 
@@ -175,36 +175,47 @@ export async function getJob(id: string): Promise<Job | undefined> {
 }
 
 const MAX_ATTEMPTS = 3;
+// Serializes job claims across workers (pg_advisory_xact_lock).
+const CLAIM_LOCK_KEY = 72_401_001;
 
 // Claims the oldest runnable job: a queued one, or a running one whose
-// worker stopped renewing its lease (it crashed or was restarted). Jobs run
-// one at a time per worker, which also keeps two jobs from advancing the
-// same resort's state at once.
+// worker stopped renewing its lease (it crashed or was restarted). Jobs of
+// different resorts run side by side, but never two of the same resort: a
+// resort with a job under a live lease is skipped, so two jobs never advance
+// one resort's state at once. Claims take a transaction-scoped advisory lock,
+// so two workers can't both see a resort as free and claim two of its jobs.
 export async function claimNext(
   leaseSeconds: number,
 ): Promise<Job | undefined> {
-  const pool = getPool();
-  await pool.query(
-    `UPDATE jobs SET status = 'failed', finished_at = now(), lease_expires_at = NULL,
-       error = jsonb_build_object('reason', 'max_attempts',
-         'message', format('job did not finish after %s attempts', $1::int))
-     WHERE status = 'running' AND lease_expires_at < now() AND attempts >= $1`,
-    [MAX_ATTEMPTS],
-  );
-  const { rows } = await pool.query<JobRow>(
-    `UPDATE jobs SET status = 'running', attempts = attempts + 1,
-       started_at = coalesce(started_at, now()),
-       lease_expires_at = now() + make_interval(secs => $1)
-     WHERE id = (
-       SELECT id FROM jobs
-       WHERE status = 'queued' OR (status = 'running' AND lease_expires_at < now())
-       ORDER BY created_at
-       FOR UPDATE SKIP LOCKED
-       LIMIT 1)
-     RETURNING *`,
-    [leaseSeconds],
-  );
-  return rows[0] && toJob(rows[0]);
+  return withTransaction(async (client) => {
+    await client.query('SELECT pg_advisory_xact_lock($1)', [CLAIM_LOCK_KEY]);
+    await client.query(
+      `UPDATE jobs SET status = 'failed', finished_at = now(), lease_expires_at = NULL,
+         error = jsonb_build_object('reason', 'max_attempts',
+           'message', format('job did not finish after %s attempts', $1::int))
+       WHERE status = 'running' AND lease_expires_at < now() AND attempts >= $1`,
+      [MAX_ATTEMPTS],
+    );
+    const { rows } = await client.query<JobRow>(
+      `UPDATE jobs SET status = 'running', attempts = attempts + 1,
+         started_at = coalesce(started_at, now()),
+         lease_expires_at = now() + make_interval(secs => $1)
+       WHERE id = (
+         SELECT j.id FROM jobs j
+         WHERE (j.status = 'queued'
+                OR (j.status = 'running' AND j.lease_expires_at < now()))
+           AND NOT EXISTS (
+             SELECT 1 FROM jobs r
+             WHERE r.resort_id = j.resort_id AND r.id <> j.id
+               AND r.status = 'running' AND r.lease_expires_at >= now())
+         ORDER BY j.created_at
+         FOR UPDATE SKIP LOCKED
+         LIMIT 1)
+       RETURNING *`,
+      [leaseSeconds],
+    );
+    return rows[0] && toJob(rows[0]);
+  });
 }
 
 export async function renewLease(
