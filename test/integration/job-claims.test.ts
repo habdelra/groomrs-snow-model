@@ -83,6 +83,30 @@ test('a lapsed lease frees its resort', async () => {
   void a2;
 });
 
+test('a resort this process is running is never claimed again, even with its lease lapsed', async () => {
+  await clear();
+  const a1 = await job('a');
+  const b1 = await job('b');
+  assert.equal((await queue.claimNext(60))?.id, a1.id);
+  await db
+    .getPool()
+    .query(
+      `UPDATE jobs SET lease_expires_at = now() - interval '1 second' WHERE id = $1`,
+      [a1.id],
+    );
+  assert.equal(
+    (await queue.claimNext(60, ['a']))?.id,
+    b1.id,
+    'the lapsed a1 is still running here, so the slot takes b',
+  );
+  assert.equal(await queue.claimNext(60, ['a', 'b']), undefined);
+  assert.equal(
+    (await queue.claimNext(60))?.id,
+    a1.id,
+    'another process may resume it',
+  );
+});
+
 test('slots claiming at once never take two jobs of one resort', async () => {
   await clear();
   for (const r of ['a', 'a', 'a', 'b', 'b', 'c']) await job(r);

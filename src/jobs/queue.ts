@@ -184,8 +184,12 @@ const CLAIM_LOCK_KEY = 72_401_001;
 // resort with a job under a live lease is skipped, so two jobs never advance
 // one resort's state at once. Claims take a transaction-scoped advisory lock,
 // so two workers can't both see a resort as free and claim two of its jobs.
+// `busyResorts` are the resorts this process is already running: a job whose
+// lease lapsed while its run goes on here (renewals failing through a
+// database outage) is never claimed again by another slot of the process.
 export async function claimNext(
   leaseSeconds: number,
+  busyResorts: readonly string[] = [],
 ): Promise<Job | undefined> {
   return withTransaction(async (client) => {
     await client.query('SELECT pg_advisory_xact_lock($1)', [CLAIM_LOCK_KEY]);
@@ -204,6 +208,7 @@ export async function claimNext(
          SELECT j.id FROM jobs j
          WHERE (j.status = 'queued'
                 OR (j.status = 'running' AND j.lease_expires_at < now()))
+           AND NOT (j.resort_id = ANY($2::text[]))
            AND NOT EXISTS (
              SELECT 1 FROM jobs r
              WHERE r.resort_id = j.resort_id AND r.id <> j.id
@@ -212,7 +217,7 @@ export async function claimNext(
          FOR UPDATE SKIP LOCKED
          LIMIT 1)
        RETURNING *`,
-      [leaseSeconds],
+      [leaseSeconds, [...busyResorts]],
     );
     return rows[0] && toJob(rows[0]);
   });

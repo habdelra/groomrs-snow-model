@@ -18,6 +18,8 @@ export class Worker {
   #stopped = false;
   #loops: Promise<void>[] | undefined;
   readonly #wakes = new Set<() => void>();
+  // Resorts a slot of this worker is running, which claimNext skips.
+  readonly #running = new Set<string>();
 
   constructor(
     model: SnowModel,
@@ -72,8 +74,9 @@ export class Worker {
   }
 
   async #runOne(): Promise<boolean> {
-    const job = await claimNext(LEASE_SECONDS);
+    const job = await claimNext(LEASE_SECONDS, [...this.#running]);
     if (!job) return false;
+    this.#running.add(job.resortId);
     const log = this.#log.child({
       jobId: job.id,
       kind: job.kind,
@@ -111,6 +114,7 @@ export class Worker {
       }
     } finally {
       clearInterval(heartbeat);
+      this.#running.delete(job.resortId);
     }
     return true;
   }
