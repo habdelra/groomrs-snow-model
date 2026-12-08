@@ -543,4 +543,116 @@ describe('model recovery with a fake SNOWPACK', () => {
     assert.ok(Math.abs(second.reset!.depthCm - 40) <= 2);
     assert.equal(await resetSeeds(), 4);
   });
+  test('a reset at a seeded lineage start, readings on its day, and amending or dropping the reset', async () => {
+    const r = resort('recovery-reset-edges');
+    const plan: Plan = {
+      BASE: { cm: 0, cmPerTechHour: 3.4 },
+      SUMMIT: { cm: 0, cmPerTechHour: 3.4 },
+    };
+    // Seeded at 30 cm; the chain starts at 10 Jan 00:00 UTC.
+    await run(r, plan, 'initialize', '2026-01-10T06:00:00Z', 'natural', {
+      baseDepthCm: 30,
+    });
+    const reading = (
+      key: string,
+      validFrom: string,
+      depthCm: number,
+      reset?: boolean,
+    ) => ({
+      kind: 'base_depth' as const,
+      key,
+      skiDay: validFrom.slice(0, 10),
+      status: 'reported' as const,
+      depthCm,
+      ...(reset !== undefined ? { reset } : {}),
+      location: 'resort' as const,
+      validFrom,
+      observedAt: validFrom,
+      source: 'human' as const,
+    });
+    // A reset at the lineage start, then a plain reading later that day.
+    await storeBatch(r, {
+      idempotencyKey: 'it/recovery-reset-edges/1',
+      through: '2026-01-10T16:00:00Z',
+      observations: [
+        reading('it/edges/reset', '2026-01-10T00:00:00Z', 80, true),
+        reading('it/edges/after', '2026-01-10T16:00:00Z', 70),
+      ],
+    });
+    const m = async (asOf: string) =>
+      (await run(r, plan, 'refresh', asOf, 'managed')).doc!.points[0]!.managed!;
+
+    const first = await m('2026-01-10T18:00:00Z');
+    assert.equal(first.reset!.observationKey, 'it/edges/reset');
+    assert.equal(first.appliedFrom, '2026-01-10T00:00:00.000Z');
+    // The reset is at midnight, so the later reading waits a day, as any
+    // reading on the chain's first day does.
+    assert.deepEqual(
+      first.unappliedBaseDepth!.map((u) => [u.observationKey, u.reason]),
+      [['it/edges/after', 'no_days_before']],
+    );
+    // The lineage seed is still the initialize's, not the reset's at the
+    // same time (startCheckpoint keys on inputs_hash IS NULL).
+    const again = await m('2026-01-10T19:00:00Z');
+    assert.deepEqual(again.seed, { reportedCm: 30, depthCm: 30.6 });
+    const next = await m('2026-01-11T06:00:00Z');
+    assert.deepEqual(
+      next.baseDepth.map((b) => b.observationKey),
+      ['it/edges/after'],
+    );
+
+    // Amended to a new depth: a new seed.
+    await storeBatch(r, {
+      idempotencyKey: 'it/recovery-reset-edges/2',
+      through: '2026-01-11T06:00:00Z',
+      observations: [
+        reading('it/edges/reset', '2026-01-10T00:00:00Z', 40, true),
+      ],
+    });
+    const amended = await m('2026-01-11T07:00:00Z');
+    assert.equal(amended.reset!.reportedCm, 40);
+
+    // Un-reset: the chain starts from the lineage seed again, and both
+    // readings are answered as ordinary readings.
+    await storeBatch(r, {
+      idempotencyKey: 'it/recovery-reset-edges/3',
+      through: '2026-01-11T07:00:00Z',
+      observations: [
+        reading('it/edges/reset', '2026-01-10T00:00:00Z', 40, false),
+      ],
+    });
+    const dropped = await m('2026-01-11T08:00:00Z');
+    assert.equal(dropped.reset, null);
+    assert.equal(dropped.appliedFrom, '2026-01-10T00:00:00.000Z');
+    assert.deepEqual(dropped.seed, { reportedCm: 30, depthCm: 30.6 });
+    assert.deepEqual(
+      dropped.unappliedBaseDepth!.map((u) => [u.observationKey, u.reason]),
+      [['it/edges/reset', 'at_chain_start']],
+    );
+    assert.deepEqual(
+      dropped.baseDepth.map((b) => b.observationKey),
+      ['it/edges/after'],
+    );
+
+    // A reset mid-day wins its day: a reading later that day is listed as
+    // superseded on the same-day refresh and on the next day's.
+    await storeBatch(r, {
+      idempotencyKey: 'it/recovery-reset-edges/4',
+      through: '2026-01-11T16:00:00Z',
+      observations: [
+        reading('it/edges/midday', '2026-01-11T08:00:00Z', 50, true),
+        reading('it/edges/evening', '2026-01-11T16:00:00Z', 45),
+      ],
+    });
+    for (const asOf of ['2026-01-11T18:00:00Z', '2026-01-12T06:00:00Z']) {
+      const sup = await m(asOf);
+      assert.equal(sup.reset!.observationKey, 'it/edges/midday');
+      assert.deepEqual(
+        sup.unappliedBaseDepth!.map((u) => [u.observationKey, u.reason]),
+        [['it/edges/evening', 'superseded_by_reset']],
+        asOf,
+      );
+      assert.deepEqual(sup.baseDepth, []);
+    }
+  });
 });

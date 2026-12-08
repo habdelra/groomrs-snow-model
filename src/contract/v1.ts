@@ -121,7 +121,15 @@ export const BaseDepthObservation = z
   })
   .refine((o) => !o.reset || o.status === 'reported', {
     message: 'only a reported base depth can reset the model',
-  });
+  })
+  // A seed always holds at least an hour of machine snow, and the initialize
+  // seed's baseDepthCm stops at 1000.
+  .refine(
+    (o) =>
+      !o.reset ||
+      (o.depthCm !== undefined && o.depthCm > 0 && o.depthCm <= 1000),
+    { message: 'a reset needs 0 < depthCm <= 1000' },
+  );
 
 export const Observation = z.union([
   GroomingObservation,
@@ -292,7 +300,9 @@ export const ManagedPoint = z.object({
   // refresh on a later UTC day answers it); 'at_chain_start' when the reading
   // is at `appliedFrom` itself, which no refresh answers; 'reset_not_modelled'
   // when a reset reading's seed could not be modelled (SNOWPACK diverged), so
-  // the chain did not restart from it. Absent on results
+  // the chain did not restart from it; 'superseded_by_reset' when the reading
+  // comes after the reset that applies but on its UTC day, which the reset
+  // wins. Absent on results
   // made before it was added, and on a point whose managed chain could not be
   // modelled.
   unappliedBaseDepth: z
@@ -304,6 +314,7 @@ export const ManagedPoint = z.object({
           'no_days_before',
           'at_chain_start',
           'reset_not_modelled',
+          'superseded_by_reset',
         ]),
       }),
     )

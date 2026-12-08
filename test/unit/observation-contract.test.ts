@@ -33,3 +33,12 @@ test('only a reported base depth can reset the model', () => {
     /only a reported base depth can reset the model/,
   );
 });
+
+test('a reset needs a depth above 0 and at most 1000 cm', () => {
+  for (const depthCm of [0, 1001]) {
+    const parsed = Observation.safeParse({ ...reading, depthCm, reset: true });
+    assert.equal(parsed.success, false, String(depthCm));
+    assert.match(parsed.error!.message, /a reset needs 0 < depthCm <= 1000/);
+  }
+  assert.ok(Observation.safeParse({ ...reading, depthCm: 0 }).success);
+});

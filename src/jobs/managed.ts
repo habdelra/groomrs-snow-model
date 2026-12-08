@@ -85,7 +85,9 @@ export interface ManagedHost {
   ): Promise<Checkpoint>;
   weather(point: ModelPoint, from: Date, to: Date): Promise<HourlyWeather[]>;
   // A seed of `depthCm` at `at` for a reset reading, built once per reading
-  // revision and saved in the lineage of `lineageStart`. Null when SNOWPACK
+  // revision and compare time (a same-day reset is compared at the refresh's
+  // target, then at the end of its day) and saved in the lineage of
+  // `lineageStart`. Null when SNOWPACK
   // diverges on it.
   resetCheckpoint(
     point: ModelPoint,
@@ -196,6 +198,7 @@ export async function advanceManaged(
     );
   let start = lineageStart;
   let reset: ManagedOutcome['applied']['reset'] = null;
+  let resetReading: StoredObservation | null = null;
   for (const r of resets) {
     const depthCm = (r.obs.payload as { depthCm: number }).depthCm;
     const seeded = await host.resetCheckpoint(
@@ -213,6 +216,7 @@ export async function advanceManaged(
       continue;
     }
     start = seeded;
+    resetReading = r.obs;
     reset = {
       observationKey: r.obs.key,
       at: r.at.toISOString(),
@@ -342,11 +346,29 @@ export async function advanceManaged(
       o.payload.kind !== 'base_depth' ||
       o.payload.depthCm === undefined ||
       isReset(o) ||
-      o.validFrom < t0 ||
+      // Before the reset that applies: it no longer reaches the target.
+      (resetReading && o.validFrom < resetReading.validFrom) ||
       o.validFrom.getTime() >= target.getTime() + DAY_MS ||
       !appliesToPoint(resort, point, o.payload)
     )
       continue;
+    // After the reset but on its UTC day (due to be compared when the reset
+    // is): the reset wins its day, and the reading says so on every refresh,
+    // never answered on one and dropped on the next. A reset at midnight
+    // exactly is compared then, so later readings that day still have a day
+    // before them and are answered as usual.
+    if (
+      resetReading &&
+      ceilUtcDay(o.validFrom) <= ceilUtcDay(resetReading.validFrom)
+    ) {
+      unapplied.push({
+        observationKey: o.key,
+        validFrom: o.validFrom.toISOString(),
+        reason: 'superseded_by_reset',
+      });
+      continue;
+    }
+    if (o.validFrom < t0) continue;
     const reason = unappliedReason(o.validFrom, t0, target);
     if (reason)
       unapplied.push({

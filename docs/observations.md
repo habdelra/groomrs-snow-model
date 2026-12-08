@@ -88,10 +88,10 @@ Limits:
 
 #### Resetting to a reported depth
 
-Nudging closes small gaps over a few days, but it can't bring back a pack the model has melted out, or catch up with weeks of snowmaking it never saw. For that, send a `reported` base-depth reading with `"reset": true`. At each point it applies to, the managed snowpack starts again at the reading's compare time (the end of its UTC day, or the refresh's target when that day isn't over) from a **seed** of its depth: machine snow built over synthetic steady cold, exactly as an [initialize with `baseDepthCm`](api/endpoints.md#seeding-the-managed-snowpack) builds one, within about 1.5 cm of the figure. Real weather before the reset doesn't reach it.
+Nudging closes small gaps over a few days, but it can't bring back a pack the model has melted out, or catch up with weeks of snowmaking it never saw. For that, send a `reported` base-depth reading with `"reset": true` and a `depthCm` above 0 and at most 1000. At each point it applies to, the managed snowpack starts again at the reading's compare time (the end of its UTC day, or the refresh's target when that day isn't over) from a **seed** of its depth: machine snow built over synthetic steady cold, exactly as an [initialize with `baseDepthCm`](api/endpoints.md#seeding-the-managed-snowpack) builds one, within about 1.5 cm of the figure. Real weather before the reset doesn't reach it.
 
 - **Only the latest reset counts.** Everything before it, including earlier readings, grooming and machine snow, no longer reaches the target, so it is not applied or listed. `managed.appliedFrom` moves to the reset's time and [`managed.reset`](api/result-document.md#managed) says which reading it was.
-- **Readings after it are answered as usual**, nudging from the seed.
+- **Readings after it are answered as usual**, nudging from the seed, except those later on the reset's own UTC day: the reset wins its day, and they are listed in `unappliedBaseDepth` as `superseded_by_reset`.
 - **A reset on the refresh's own UTC day applies at once**, at the target, unlike an ordinary reading, which waits for a day to place machine snow on.
 - **Amending** a reset reading (a new depth, or `reset` turned off) builds a new seed or drops it, and the days after it run again.
 - If SNOWPACK can't model the seed, the reading is listed in `unappliedBaseDepth` as `reset_not_modelled` and the next older reset, if any, applies instead.

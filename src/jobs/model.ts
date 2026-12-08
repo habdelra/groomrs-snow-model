@@ -822,8 +822,9 @@ export class SnowModel {
       weather: async (point: ModelPoint, from: Date, to: Date) =>
         (await this.#deps.openMeteo.hourly(resort, point, from, to)).hours,
       // A reset reading's seed, saved once per reading revision (its
-      // observation id) and depth, so every later refresh reuses it and the
-      // managed days after it.
+      // observation id), depth and compare time, so every later refresh
+      // reuses it and the managed days after it. A same-day reset gets one
+      // at the refresh's target, then one at the end of its day.
       resetCheckpoint: async (
         point: ModelPoint,
         at: Date,
