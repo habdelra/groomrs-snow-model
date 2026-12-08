@@ -67,7 +67,9 @@ mise run probe:open-meteo <id> -- --models ecmwf_ifs025,gfs_seamless
 - `mise run stack:up` to rebuild, then initialize and refresh a recent winter date, and check that snow depth and layers are plausible:
 
 ```sh
+set -a; . ./.env; set +a   # SNOW_MODEL_API_KEY; never echo it
 curl -s -XPOST localhost:8090/v1/resorts/<id>/seasons/<season>/initialize \
+  -H "Authorization: Bearer $SNOW_MODEL_API_KEY" \
   -H 'content-type: application/json' -d '{"idempotencyKey":"<id>-check","asOf":"<winter date>"}'
 ```
 
