@@ -490,6 +490,55 @@ export function chooseHoursToRemove(
     .sort();
 }
 
+// While the managed chain is younger than SNOWMAKING_LOOKBACK_DAYS (just
+// onboarded, or restarted by a reset), its own record can't say how much
+// snow the resort makes. Then a recent sighting decides: snowmaking seen
+// assumes this share of the cold, dry night hours ahead; not seen assumes
+// none. Sightings count from this long before the target to the end of its
+// UTC day.
+export const SNOWMAKING_SIGHTING_UTILISATION = 0.3;
+export const SNOWMAKING_SIGHTING_LOOKBACK_HOURS = 48;
+
+export interface SnowmakingSighting {
+  observationKey: string;
+  status: 'observed' | 'not_observed';
+  validFrom: string;
+}
+
+// The latest snowmaking observation that says yes or no for this point,
+// from SNOWMAKING_SIGHTING_LOOKBACK_HOURS before `target` to the end of its
+// UTC day.
+export function latestSnowmakingSighting(
+  resort: Resort,
+  point: ModelPoint,
+  observations: StoredObservation[],
+  target: Date,
+): SnowmakingSighting | null {
+  const from = target.getTime() - SNOWMAKING_SIGHTING_LOOKBACK_HOURS * HOUR_MS;
+  const to = target.getTime() + DAY_MS;
+  let best: StoredObservation | null = null;
+  for (const o of observations) {
+    if (o.kind !== 'snowmaking') continue;
+    if (o.status !== 'observed' && o.status !== 'not_observed') continue;
+    const t = o.validFrom.getTime();
+    if (t < from || t >= to) continue;
+    if (!appliesToPoint(resort, point, o.payload)) continue;
+    if (
+      !best ||
+      t > best.validFrom.getTime() ||
+      (t === best.validFrom.getTime() && o.observedAt > best.observedAt)
+    )
+      best = o;
+  }
+  return best
+    ? {
+        observationKey: best.key,
+        status: best.status as SnowmakingSighting['status'],
+        validFrom: best.validFrom.toISOString(),
+      }
+    : null;
+}
+
 export interface SnowmakingPrediction {
   hours: string[];
   // Share of recent cold hours the resort made snow in; null when there is
@@ -499,7 +548,15 @@ export interface SnowmakingPrediction {
   recentMachineSnowHours: number;
   // Depth one recent machine-snow hour left on the ground; null when unknown.
   depthPerHourCm: number | null;
-  reason: 'recent_production' | 'none_recently' | 'too_few_cold_hours';
+  reason:
+    | 'recent_production'
+    | 'none_recently'
+    | 'too_few_cold_hours'
+    | 'seen_recently'
+    | 'not_seen_recently'
+    | 'short_history';
+  // The sighting that decided it, on a short history only.
+  sighting: SnowmakingSighting | null;
 }
 
 // Machine-snow hours to expect over the forecast, from how much of the recent
@@ -526,6 +583,11 @@ export function predictSnowmaking(opts: {
   precipitating?: ReadonlySet<string>;
   // Managed depth less natural depth at the start of the forecast.
   machineSnowDepthCm?: number;
+  // Where the managed chain starts; later than the lookback start means its
+  // own record is short.
+  historyFrom?: Date;
+  // The latest sighting (latestSnowmakingSighting), used on a short record.
+  sighting?: SnowmakingSighting | null;
 }): SnowmakingPrediction {
   const from = opts.target.getTime() - SNOWMAKING_LOOKBACK_DAYS * DAY_MS;
   const recent = (iso: string) => {
@@ -551,15 +613,41 @@ export function predictSnowmaking(opts: {
     recentColdHours,
     recentMachineSnowHours,
     depthPerHourCm,
+    sighting: null,
   };
-  if (recentMachineSnowHours === 0)
-    return { ...base, utilisation: 0, reason: 'none_recently' };
-  if (recentColdHours < SNOWMAKING_MIN_COLD_HOURS)
-    return { ...base, utilisation: null, reason: 'too_few_cold_hours' };
-  const utilisation = Math.min(
-    SNOWMAKING_MAX_UTILISATION,
-    recentMachineSnowHours / recentColdHours,
-  );
+  const shortHistory =
+    opts.historyFrom !== undefined && opts.historyFrom.getTime() > from;
+  let utilisation: number;
+  let reason: SnowmakingPrediction['reason'] = 'recent_production';
+  let sighting: SnowmakingSighting | null = null;
+  if (
+    shortHistory &&
+    (recentMachineSnowHours === 0 ||
+      recentColdHours < SNOWMAKING_MIN_COLD_HOURS)
+  ) {
+    // Too little of its own record: what someone has seen decides.
+    sighting = opts.sighting ?? null;
+    if (!sighting)
+      return { ...base, utilisation: null, reason: 'short_history' };
+    if (sighting.status === 'not_observed')
+      return {
+        ...base,
+        utilisation: 0,
+        reason: 'not_seen_recently',
+        sighting,
+      };
+    utilisation = SNOWMAKING_SIGHTING_UTILISATION;
+    reason = 'seen_recently';
+  } else {
+    if (recentMachineSnowHours === 0)
+      return { ...base, utilisation: 0, reason: 'none_recently' };
+    if (recentColdHours < SNOWMAKING_MIN_COLD_HOURS)
+      return { ...base, utilisation: null, reason: 'too_few_cold_hours' };
+    utilisation = Math.min(
+      SNOWMAKING_MAX_UTILISATION,
+      recentMachineSnowHours / recentColdHours,
+    );
+  }
   const wet = [...(opts.precipitating ?? [])]
     .map(Date.parse)
     .sort((a, b) => a - b);
@@ -600,7 +688,8 @@ export function predictSnowmaking(opts: {
     ...base,
     hours: hours.sort(),
     utilisation: Math.round(utilisation * 100) / 100,
-    reason: 'recent_production',
+    reason,
+    sighting,
   };
 }
 

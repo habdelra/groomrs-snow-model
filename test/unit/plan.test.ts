@@ -12,6 +12,8 @@ import {
   MAX_TECH_HOURS_PER_DAY,
   observedTechHours,
   predictSnowmaking,
+  latestSnowmakingSighting,
+  SNOWMAKING_SIGHTING_UTILISATION,
   inSnowmakingSeason,
   baseDepthWeatherError,
   precipitationBefore,
@@ -881,4 +883,100 @@ test('a snowmaking season names real days of the year', () => {
   assert.equal(ok({ from: '11-01', to: '04-31' }), false);
   assert.equal(ok({ from: '13-01', to: '04-30' }), false);
   assert.equal(ok('always'), false);
+});
+
+function snowmakingSeen(
+  status: 'observed' | 'not_observed' | 'unknown',
+  at: string,
+  extra: Partial<Observation> = {},
+): StoredObservation {
+  return stored({
+    kind: 'snowmaking',
+    key: `snowmaking/${at}/${status}`,
+    skiDay: at.slice(0, 10),
+    status,
+    validFrom: at,
+    observedAt: at,
+    source: 'human',
+    ...extra,
+  } as Observation);
+}
+
+test('on a short record, the latest sighting decides snowmaking ahead', () => {
+  const target = new Date('2026-01-16T00:00:00Z');
+  // The chain started yesterday: one day of its own record, none of it made.
+  const historyFrom = new Date('2026-01-15T00:00:00Z');
+  const pastCold = coldHours('2026-01-15T00:00:00.000Z', 10);
+  const futureCold = coldHours('2026-01-16T00:00:00.000Z', 20);
+  const opts = {
+    target,
+    pastCold,
+    pastMachineSnow: new Set<string>(),
+    futureCold,
+    timeZone: 'UTC',
+    historyFrom,
+  };
+  const seen = {
+    observationKey: 'k',
+    status: 'observed' as const,
+    validFrom: '2026-01-15T13:00:00.000Z',
+  };
+  const yes = predictSnowmaking({ ...opts, sighting: seen });
+  assert.equal(yes.reason, 'seen_recently');
+  assert.equal(yes.utilisation, SNOWMAKING_SIGHTING_UTILISATION);
+  assert.deepEqual(yes.sighting, seen);
+  assert.ok(yes.hours.length > 0);
+
+  const no = predictSnowmaking({
+    ...opts,
+    sighting: { ...seen, status: 'not_observed' },
+  });
+  assert.equal(no.reason, 'not_seen_recently');
+  assert.deepEqual(no.hours, []);
+
+  const unknown = predictSnowmaking({ ...opts, sighting: null });
+  assert.equal(unknown.reason, 'short_history');
+  assert.equal(unknown.utilisation, null);
+  assert.deepEqual(unknown.hours, []);
+
+  // A full record keeps its own answer, whatever was seen.
+  const full = predictSnowmaking({
+    ...opts,
+    historyFrom: new Date('2025-12-01T00:00:00Z'),
+    sighting: seen,
+  });
+  assert.equal(full.reason, 'none_recently');
+  assert.equal(full.sighting, null);
+});
+
+test('the latest yes-or-no snowmaking sighting for the point counts, from 48 hours back to the end of the day', () => {
+  const target = new Date('2026-01-16T00:00:00Z');
+  const latest = (obs: StoredObservation[]) =>
+    latestSnowmakingSighting(resort, base, obs, target);
+  assert.equal(latest([]), null);
+  // Too old, an 'unknown', and one for the summit only don't count.
+  assert.equal(
+    latest([
+      snowmakingSeen('observed', '2026-01-13T23:00:00Z'),
+      snowmakingSeen('unknown', '2026-01-15T10:00:00Z'),
+      snowmakingSeen('observed', '2026-01-15T11:00:00Z', {
+        location: 'summit',
+      } as Partial<Observation>),
+    ]),
+    null,
+  );
+  // Later the same UTC day as the target counts; the latest wins.
+  const got = latest([
+    snowmakingSeen('not_observed', '2026-01-15T08:00:00Z'),
+    snowmakingSeen('observed', '2026-01-16T13:00:00Z', {
+      location: 'resort',
+    } as Partial<Observation>),
+  ]);
+  assert.equal(got!.status, 'observed');
+  assert.equal(got!.validFrom, '2026-01-16T13:00:00.000Z');
+  // The next UTC day is too late.
+  assert.equal(
+    latest([snowmakingSeen('observed', '2026-01-17T00:00:00Z')]),
+    null,
+  );
 });

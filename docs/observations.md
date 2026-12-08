@@ -97,6 +97,14 @@ With `snowmakingForecast: "predicted"` on a managed refresh, the forecast carrie
 
 Nothing is predicted when the resort made no snow in those 14 days (`none_recently`) or when there were fewer than 12 cold hours to judge by (`too_few_cold_hours`). A resort whose recent record holds no machine snow, from sightings or from base-depth readings, therefore never gets predicted machine snow. Base depth alone is enough: Blue Mountain's base had no sightings, only machine snow added for base-depth readings, and still got a prediction. The saved state is not touched: only the forecast copy holds the predicted snow, so the next refresh starts from observations again.
 
+**A short record defers to what was seen.** Right after onboarding with a [seed](api/endpoints.md#seeding-the-managed-snowpack), or after a [reset](#resetting-to-a-reported-depth), the managed chain is younger than the 14 days and its own record says nothing yet. When it also holds no machine snow, or fewer than 12 cold hours, the latest snowmaking observation that says yes or no for the point decides instead (from 48 hours before the forecast's start to the end of its UTC day; `unknown` doesn't count):
+
+- **Seen** (`seen_recently`): 0.3 of each night's cold, dry hours, chosen and scaled as above.
+- **Not seen** (`not_seen_recently`): none.
+- **Nothing logged** (`short_history`): none, and `utilisation` is `null`: too little to say, not "no snowmaking".
+
+`managed.forecast.snowmaking.sighting` names the observation. Staff log one with a base-depth entry ("Snowmaking right now") or on its own. Once the chain has 14 days of its own record, the record decides again.
+
 The result says what was assumed, per point, in [`managed.forecast.snowmaking`](api/result-document.md#forecast). A caller must present these as expected, never as seen.
 
 ### Which model point
