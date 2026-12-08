@@ -60,7 +60,7 @@ A `snowmaking` observation with status `observed` turns on one cold hour in four
 
 ### Base depth
 
-The service never overwrites the snowpack with the resort's figure. It reads the gap as machine snow the model has not accounted for.
+Unless a reading is marked `reset` (below), the service never overwrites the snowpack with the resort's figure. It reads the gap as machine snow the model has not accounted for.
 
 For each reading, at each model point it applies to:
 
@@ -85,6 +85,18 @@ Limits:
 
 - **A resort's base depth is its own measure**, taken where it chooses. No per-resort bias is learned yet.
 - **The correction is in depth, not mass.** SNOWPACK 3.7.0 makes machine snow about 100 kg/m³ too light, so a matched depth holds less water than the real pack.
+
+#### Resetting to a reported depth
+
+Nudging closes small gaps over a few days, but it can't bring back a pack the model has melted out, or catch up with weeks of snowmaking it never saw. For that, send a `reported` base-depth reading with `"reset": true`. At each point it applies to, the managed snowpack starts again at the reading's compare time (the end of its UTC day, or the refresh's target when that day isn't over) from a **seed** of its depth: machine snow built over synthetic steady cold, exactly as an [initialize with `baseDepthCm`](api/endpoints.md#seeding-the-managed-snowpack) builds one, within about 1.5 cm of the figure. Real weather before the reset doesn't reach it.
+
+- **Only the latest reset counts.** Everything before it, including earlier readings, grooming and machine snow, no longer reaches the target, so it is not applied or listed. `managed.appliedFrom` moves to the reset's time and [`managed.reset`](api/result-document.md#managed) says which reading it was.
+- **Readings after it are answered as usual**, nudging from the seed.
+- **A reset on the refresh's own UTC day applies at once**, at the target, unlike an ordinary reading, which waits for a day to place machine snow on.
+- **Amending** a reset reading (a new depth, or `reset` turned off) builds a new seed or drops it, and the days after it run again.
+- If SNOWPACK can't model the seed, the reading is listed in `unappliedBaseDepth` as `reset_not_modelled` and the next older reset, if any, applies instead.
+
+Reset only on a figure you trust: a staff measurement or the resort's own report after the model has clearly drifted. It replaces the modelled layering with uniform machine snow.
 
 ### Snowmaking over the forecast
 

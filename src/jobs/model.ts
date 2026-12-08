@@ -758,7 +758,7 @@ export class SnowModel {
                     (j.request->>'baseDepthCm')::float AS reported_cm
              FROM state_checkpoints sc JOIN jobs j ON j.id = sc.lineage_id
              WHERE sc.lineage_id = $1 AND sc.point_id = $2 AND sc.scenario = 'seed'
-               AND sc.valid_time = $3
+               AND sc.valid_time = $3 AND sc.inputs_hash IS NULL
              ORDER BY sc.created_at DESC LIMIT 1`,
             [latest.lineageId, point.id, natural.validTime],
           );
@@ -821,6 +821,68 @@ export class SnowModel {
         ),
       weather: async (point: ModelPoint, from: Date, to: Date) =>
         (await this.#deps.openMeteo.hourly(resort, point, from, to)).hours,
+      // A reset reading's seed, saved once per reading revision (its
+      // observation id) and depth, so every later refresh reuses it and the
+      // managed days after it.
+      resetCheckpoint: async (
+        point: ModelPoint,
+        at: Date,
+        reading: { id: string; key: string; depthCm: number },
+        lineageStart: Checkpoint,
+      ): Promise<Checkpoint | null> => {
+        const inputsHash = `reset:${reading.id}:${reading.depthCm}`;
+        const resetFrom = {
+          observationKey: reading.key,
+          reportedCm: reading.depthCm,
+        };
+        const found = await withClient(async (c) => {
+          const { rows } = await c.query(
+            `SELECT id, lineage_id, valid_time, sno_path, snow_depth_cm, melted_out_at
+             FROM state_checkpoints
+             WHERE lineage_id = $1 AND point_id = $2 AND scenario = 'seed'
+               AND valid_time = $3 AND inputs_hash = $4
+             ORDER BY created_at DESC LIMIT 1`,
+            [lineageStart.lineageId, point.id, at, inputsHash],
+          );
+          return rows[0] && toCheckpoint(rows[0]);
+        });
+        if (found) return { ...found, resetFrom };
+        let seed: Seed;
+        try {
+          seed = await buildSeed(this.#runDeps(), {
+            resort,
+            point,
+            at,
+            depthCm: reading.depthCm,
+          });
+        } catch (err) {
+          if (!(err instanceof ModelDivergedError)) throw err;
+          await this.#recordRun(
+            job,
+            resort,
+            point,
+            'advance',
+            err.startedAt ?? at,
+            err.failedAt ?? at,
+            err.partial,
+            null,
+          );
+          return null;
+        }
+        const saved = await this.#saveCheckpoint(
+          job,
+          resort,
+          point,
+          'advance',
+          seed.run.forcing[0] ? new Date(seed.run.forcing[0].time) : at,
+          at,
+          seed.run,
+          null,
+          { scenario: 'seed', inputsHash, lineageId: lineageStart.lineageId },
+          log,
+        );
+        return { ...saved, resetFrom };
+      },
     };
   }
 
@@ -887,13 +949,16 @@ export class SnowModel {
     chain: {
       scenario: 'natural' | 'managed' | 'seed';
       inputsHash: string | null;
+      // The lineage of a state built from bare ground inside an existing
+      // lineage (a reset seed), when there is no input to inherit it from.
+      lineageId?: string;
     } = {
       scenario: 'natural',
       inputsHash: null,
     },
     log?: RunLog,
   ): Promise<Checkpoint> {
-    const lineageId = input?.lineageId ?? job.id;
+    const lineageId = input?.lineageId ?? chain.lineageId ?? job.id;
     const dir = join(
       this.#deps.config.dataDir,
       'states',

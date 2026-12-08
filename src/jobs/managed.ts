@@ -51,6 +51,8 @@ export interface Checkpoint {
   // On the managed chain's starting state only: the reported base depth it
   // was seeded from (InitializeRequest baseDepthCm).
   seededFromCm?: number;
+  // On a seed built for a reset reading: the reading it answers.
+  resetFrom?: { observationKey: string; reportedCm: number };
   lineageId: string;
   validTime: Date;
   snoPath: string;
@@ -82,6 +84,15 @@ export interface ManagedHost {
     inputsHash: string,
   ): Promise<Checkpoint>;
   weather(point: ModelPoint, from: Date, to: Date): Promise<HourlyWeather[]>;
+  // A seed of `depthCm` at `at` for a reset reading, built once per reading
+  // revision and saved in the lineage of `lineageStart`. Null when SNOWPACK
+  // diverges on it.
+  resetCheckpoint(
+    point: ModelPoint,
+    at: Date,
+    reading: { id: string; key: string; depthCm: number },
+    lineageStart: Checkpoint,
+  ): Promise<Checkpoint | null>;
 }
 
 interface Resolution {
@@ -155,8 +166,61 @@ export async function advanceManaged(
   },
 ): Promise<ManagedOutcome | undefined> {
   const { resort, point, lineageId, target, observations } = opts;
-  const start = await host.startCheckpoint(point);
-  if (!start) return undefined;
+  const lineageStart = await host.startCheckpoint(point);
+  if (!lineageStart) return undefined;
+  const unapplied: ManagedOutcome['applied']['unappliedBaseDepth'] = [];
+
+  // A reading marked `reset` restarts the chain from a seed of its depth at
+  // its compare time. Only the latest one that can be modelled matters: what
+  // came before it no longer reaches the target.
+  const isReset = (o: StoredObservation) =>
+    o.kind === 'base_depth' &&
+    o.payload.kind === 'base_depth' &&
+    o.payload.reset === true;
+  const resets = observations
+    .filter(
+      (o) =>
+        isReset(o) &&
+        o.status === 'reported' &&
+        o.payload.kind === 'base_depth' &&
+        o.payload.depthCm !== undefined &&
+        o.validFrom >= lineageStart.validTime &&
+        o.validFrom.getTime() < target.getTime() + DAY_MS &&
+        appliesToPoint(resort, point, o.payload),
+    )
+    .map((o) => ({ obs: o, at: compareAtFor(o.validFrom, target) }))
+    .sort(
+      (a, b) =>
+        b.at.getTime() - a.at.getTime() ||
+        b.obs.validFrom.getTime() - a.obs.validFrom.getTime(),
+    );
+  let start = lineageStart;
+  let reset: ManagedOutcome['applied']['reset'] = null;
+  for (const r of resets) {
+    const depthCm = (r.obs.payload as { depthCm: number }).depthCm;
+    const seeded = await host.resetCheckpoint(
+      point,
+      r.at,
+      { id: r.obs.id, key: r.obs.key, depthCm },
+      lineageStart,
+    );
+    if (!seeded) {
+      unapplied.push({
+        observationKey: r.obs.key,
+        validFrom: r.obs.validFrom.toISOString(),
+        reason: 'reset_not_modelled',
+      });
+      continue;
+    }
+    start = seeded;
+    reset = {
+      observationKey: r.obs.key,
+      at: r.at.toISOString(),
+      reportedCm: depthCm,
+      depthCm: round1(seeded.snowDepthCm),
+    };
+    break;
+  }
   const t0 = start.validTime;
   const days = Math.max(
     0,
@@ -269,8 +333,7 @@ export async function advanceManaged(
 
   // Base-depth readings for this point from the chain's start to the end of
   // the target's UTC day. Those this refresh can't answer are reported, never
-  // dropped silently.
-  const unapplied: ManagedOutcome['applied']['unappliedBaseDepth'] = [];
+  // dropped silently. Reset readings were handled above.
   const readings: { obs: StoredObservation; compareAt: Date }[] = [];
   for (const o of observations) {
     if (
@@ -278,6 +341,7 @@ export async function advanceManaged(
       o.status !== 'reported' ||
       o.payload.kind !== 'base_depth' ||
       o.payload.depthCm === undefined ||
+      isReset(o) ||
       o.validFrom < t0 ||
       o.validFrom.getTime() >= target.getTime() + DAY_MS ||
       !appliesToPoint(resort, point, o.payload)
@@ -419,7 +483,8 @@ export async function advanceManaged(
     machineSnowHours: tech,
     applied: {
       appliedFrom: t0.toISOString(),
-      seed: seedReport(start),
+      seed: seedReport(lineageStart),
+      reset,
       groomedNights,
       technicalSnow,
       baseDepth: resolutions.map((r) => ({
