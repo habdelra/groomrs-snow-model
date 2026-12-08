@@ -246,12 +246,30 @@ export const ManagedPoint = z.object({
       // Depth one recent machine-snow hour left on the ground. The predicted
       // hours are scaled by it; null when not known.
       depthPerHourCm: z.number().nullable(),
+      // While the managed chain is younger than the 14-day lookback (just
+      // onboarded, or restarted by a reset) and its own record is too thin,
+      // the latest snowmaking sighting decides: 'seen_recently' assumes a
+      // typical share of cold, dry night hours; 'not_seen_recently' none;
+      // 'short_history' none, with nothing seen either way.
       reason: z.enum([
         'not_requested',
         'recent_production',
         'none_recently',
         'too_few_cold_hours',
+        'seen_recently',
+        'not_seen_recently',
+        'short_history',
       ]),
+      // The sighting behind 'seen_recently' or 'not_seen_recently'; null
+      // otherwise. Absent on results made before it was added.
+      sighting: z
+        .object({
+          observationKey: z.string(),
+          status: z.enum(['observed', 'not_observed']),
+          validFrom: isoTime,
+        })
+        .nullable()
+        .optional(),
     }),
   }),
   technicalSnow: z.array(

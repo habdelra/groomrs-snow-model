@@ -136,7 +136,7 @@ async function run(
   kind: 'initialize' | 'refresh',
   asOf: string,
   scenario: 'natural' | 'managed' = 'natural',
-  extra: { baseDepthCm?: number } = {},
+  extra: { baseDepthCm?: number; snowmakingForecast?: 'predicted' } = {},
 ): Promise<{ jobId: string; doc?: ResultDocument }> {
   process.env.FAKE_SNOWPACK_PLAN = JSON.stringify(plan);
   const { job } = await queue.createJob({
@@ -147,13 +147,15 @@ async function run(
     request: {
       input: {},
       asOf,
-      ...extra,
+      ...(extra.baseDepthCm !== undefined
+        ? { baseDepthCm: extra.baseDepthCm }
+        : {}),
       ...(kind === 'refresh'
         ? {
             horizonHours: 48,
             scenario,
             groomingDefault: 'none',
-            snowmakingForecast: 'none',
+            snowmakingForecast: extra.snowmakingForecast ?? 'none',
           }
         : {}),
     },
@@ -654,5 +656,48 @@ describe('model recovery with a fake SNOWPACK', () => {
       );
       assert.deepEqual(sup.baseDepth, []);
     }
+  });
+
+  test('a freshly seeded resort predicts snowmaking from what was seen, not from its empty record', async () => {
+    const r = resort('recovery-sighting');
+    const plan: Plan = {
+      BASE: { cm: 0, cmPerTechHour: 3.4 },
+      SUMMIT: { cm: 0, cmPerTechHour: 3.4 },
+    };
+    await run(r, plan, 'initialize', '2026-01-10T06:00:00Z', 'natural', {
+      baseDepthCm: 25,
+    });
+    const predicted = async (asOf: string) =>
+      (
+        await run(r, plan, 'refresh', asOf, 'managed', {
+          snowmakingForecast: 'predicted',
+        })
+      ).doc!.points[0]!.managed!.forecast.snowmaking;
+
+    // Nothing seen: the record is too short to say, never "none lately".
+    const before = await predicted('2026-01-10T07:00:00Z');
+    assert.equal(before.reason, 'short_history');
+    assert.equal(before.utilisation, null);
+
+    await storeBatch(r, {
+      idempotencyKey: 'it/recovery-sighting/1',
+      through: '2026-01-10T12:00:00Z',
+      observations: [
+        {
+          kind: 'snowmaking',
+          key: 'it/sighting/1',
+          skiDay: '2026-01-10',
+          status: 'observed',
+          location: 'resort',
+          validFrom: '2026-01-10T12:00:00Z',
+          observedAt: '2026-01-10T12:00:00Z',
+          source: 'human',
+        },
+      ],
+    });
+    const after = await predicted('2026-01-10T13:00:00Z');
+    assert.equal(after.reason, 'seen_recently');
+    assert.equal(after.sighting!.observationKey, 'it/sighting/1');
+    assert.equal(after.sighting!.status, 'observed');
   });
 });

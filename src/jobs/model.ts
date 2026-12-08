@@ -15,6 +15,7 @@ import {
   defaultGroomingHourUtc,
   groomingForDay,
   predictSnowmaking,
+  latestSnowmakingSighting,
   precipitatingHours,
   snowmakingHours,
   type SnowmakingPrediction,
@@ -392,6 +393,13 @@ export class SnowModel {
               precipitating: precipitatingHours(ahead.hours),
               machineSnowDepthCm:
                 outcome.checkpoint.snowDepthCm - natural.snowDepthCm,
+              historyFrom: new Date(outcome.applied.appliedFrom),
+              sighting: latestSnowmakingSighting(
+                resort,
+                point,
+                observations,
+                target,
+              ),
             });
           }
           const predictedHours = new Set(prediction?.hours ?? []);
@@ -1115,6 +1123,7 @@ function snowmakingBlock(
       recentMachineSnowHours: 0,
       depthPerHourCm: null,
       reason: 'not_requested',
+      sighting: null,
     };
   }
   const byDay = new Map<string, string[]>();
@@ -1133,6 +1142,7 @@ function snowmakingBlock(
     recentMachineSnowHours: p.recentMachineSnowHours,
     depthPerHourCm: p.depthPerHourCm,
     reason: p.reason,
+    sighting: p.sighting,
   };
 }
 
