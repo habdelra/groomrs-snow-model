@@ -354,11 +354,12 @@ Creates an **initialize** job: a seasonal spin-up from bare ground through the s
 }
 ```
 
-| Field            | Type    | Required | Description                                                                                                                                                                  |
-| ---------------- | ------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `idempotencyKey` | string  | yes      | 1–200 characters. See [Idempotency](jobs.md#idempotency).                                                                                                                    |
-| `asOf`           | string  | no       | ISO-8601 UTC (`Z`). The state is built through the start of this UTC day. Defaults to the time the job is created. Must not be in the future, and must fall within `season`. |
-| `spinupDays`     | integer | no       | 1–365. Overrides the resort's `season.spinupDays`: the spin-up starts this many days before the season's typical opening.                                                    |
+| Field            | Type    | Required | Description                                                                                                                                                                                                                                                           |
+| ---------------- | ------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `idempotencyKey` | string  | yes      | 1–200 characters. See [Idempotency](jobs.md#idempotency).                                                                                                                                                                                                             |
+| `asOf`           | string  | no       | ISO-8601 UTC (`Z`). The state is built through the start of this UTC day. Defaults to the time the job is created. Must not be in the future, and must fall within `season`.                                                                                          |
+| `spinupDays`     | integer | no       | 1–365. Overrides the resort's `season.spinupDays`: the spin-up starts this many days before the season's typical opening.                                                                                                                                             |
+| `baseDepthCm`    | number  | no       | Over 0, at most 1000. The base depth the resort reports now, in cm. When given, each point's **managed** snowpack starts from that depth at the spin-up's end, not from the natural spin-up state. See [Seeding the managed snowpack](#seeding-the-managed-snowpack). |
 
 **Responses**
 
@@ -405,6 +406,16 @@ An initialize job never produces a result document, so its `resultId` stays `nul
 | `400`  | `bad_request`          | Season id has the wrong form for the hemisphere; body fails validation; `asOf` is in the future or not in `season`. |
 | `409`  | `idempotency_conflict` | `idempotencyKey` was already used for a different request. `details.jobId` names the existing job.                  |
 
+#### Seeding the managed snowpack
+
+Onboard a resort in season with `baseDepthCm` set to the base depth it reports that day, and `asOf` on that day. The natural spin-up runs as usual. Then, for each point, the job builds a **seed**: SNOWPACK makes machine snow from bare ground over synthetic steady cold (−8 °C, calm, overcast, no sun or precipitation), with whole hours of snowmaking and a day to settle, so it reaches the reported depth at the spin-up's end. It searches the hours until the depth is within 1.5 cm of the report, or as close as whole hours allow. None of the real weather before `asOf` reaches the seed. The managed snowpack starts from the seed, and every managed result reports it in [`managed.seed`](result-document.md#managed). The natural snowpack is untouched.
+
+A seeded season refreshes `managed` by default, even before any observation arrives (see [`scenario`'s default](#post-v1resortsidrefresh)). Post the same depth as a `base_depth` observation too, so the reading is on record with its source. A reading on the spin-up's own UTC day is answered by the first refresh on a later day (see [Observations](../observations.md)). Because the seed already holds that depth, it adds little or nothing.
+
+If SNOWPACK diverges on a point's seed in both stabilities, that point is left unseeded: its failed run is recorded, the initialize still completes, and the point's managed chain starts from the natural spin-up (`managed.seed: null`). The seed's weather is synthetic and identical on every attempt, so retrying the same depth would fail the same way.
+
+Without `baseDepthCm`, the managed snowpack starts from the natural spin-up state. Changing `baseDepthCm` is a different request, so it needs a new `idempotencyKey`, and the new initialize starts a new lineage.
+
 A request can be accepted and the job still end up `blocked` with reason `before_spinup`, when `asOf`'s day is not after the spin-up start (typical opening minus `spinupDays`). See [Jobs](jobs.md#blocked-reasons).
 
 ## `POST /v1/resorts/:id/refresh`
@@ -449,7 +460,7 @@ A managed refresh from the live stack, with machine snow predicted over the fore
 | `snowmakingForecast` | string           | no       | `none`    | `none`: no machine snow over the forecast. `predicted`: add the machine snow the resort is likely to make, from how much of the recent cold it used (see [`managed.forecast.snowmaking`](result-document.md#forecast)). Ignored on a natural refresh.                                                                                                                                                                                                                                               |
 | `snowmakingSeason`   | object \| string | no       | always    | When the resort makes snow, by its own calendar: `{"from": "MM-DD", "to": "MM-DD"}`, inclusive, wrapping the new year when `from` is after `to` (`{"from": "11-01", "to": "01-31"}`). `"none"`: the resort makes no snow. Outside the season a base-depth gap is read as weather error, not machine snow, and `predicted` snowmaking adds none. Omitted: snow can be made on any cold hour, as before. Ignored on a natural refresh. See [Observations: base depth](../observations.md#base-depth). |
 
-**`scenario`'s default** is `managed` when the service holds any observation for this resort in the season containing `asOf` (an observation's season is the one its `validFrom` falls in), and `natural` otherwise. It is resolved when the job is created and stored with it, so a retry with the same key does the same work even if observations have arrived since. To apply newly stored observations, refresh with a new key. Because the default can change under you, state `scenario` when you need a particular one. The job body (`GET /v1/jobs/:id`) doesn't show the resolved scenario; the result's [`scenario`](result-document.md#top-level) does.
+**`scenario`'s default** is `managed` when the service holds any observation for this resort in the season containing `asOf` (an observation's season is the one its `validFrom` falls in), or when that season's current lineage was initialized with `baseDepthCm` ([seeded](#seeding-the-managed-snowpack)), and `natural` otherwise. It is resolved when the job is created and stored with it, so a retry with the same key does the same work even if observations have arrived since. To apply newly stored observations, refresh with a new key. Because the default can change under you, state `scenario` when you need a particular one. The job body (`GET /v1/jobs/:id`) doesn't show the resolved scenario; the result's [`scenario`](result-document.md#top-level) does.
 
 The result's window runs from `startOfUtcDay(asOf)` to `startOfUtcDay(asOf) + horizonHours`. Because `asOf` is rounded down to midnight UTC, the first hours of the window may already be in the past. `provenance.weatherKind` in the result tells you whether the window's weather was archived, forecast or a mix.
 

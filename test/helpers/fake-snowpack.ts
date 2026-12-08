@@ -18,13 +18,16 @@
 // 2 cm while losing most of its water). With `fail` it fails six hours in
 // when the input .sno has snow: on forecast runs (profiles on) for
 // 'forecast', on every run for 'always'; NEUTRAL stability succeeds unless
-// `neutralFails`.
+// `neutralFails`. `cmPerTechHour` adds that much depth for every hour the
+// forcing's PSUM_TECH is on in the run's window (machine snow, as a seed
+// makes it).
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 interface Plan {
   cm: number;
+  cmPerTechHour?: number;
   melt?: boolean;
   fail?: 'forecast' | 'always';
   neutralFails?: boolean;
@@ -91,6 +94,25 @@ function succeed(series: (t: number, f: number) => [number, number]) {
   );
 }
 
+// Hours in the run's window where the forcing's PSUM_TECH column is positive.
+function techHoursOn(): number {
+  const smet = readFileSync(join('input', `${station}.smet`), 'utf8');
+  const [h, d] = smet.split('[DATA]\n') as [string, string];
+  const cols = /^fields\s*=\s*(.+)$/m.exec(h)![1]!.trim().split(/\s+/);
+  const tech = cols.indexOf('PSUM_TECH');
+  if (tech < 0) return 0;
+  const from = at(profileDate);
+  const to = at(end);
+  return d
+    .trim()
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/))
+    .filter((c) => {
+      const t = new Date(`${c[0]}Z`).getTime();
+      return t >= from && t < to && Number(c[tech]) > 0;
+    }).length;
+}
+
 function fail(line: string) {
   process.stdout.write(`[E] [${line}`);
   process.exit(1);
@@ -115,6 +137,11 @@ if (planText) {
     fail(
       `${ts}] [Snowpack.cc:998] Temperature out of bound at beginning of iteration!\n[E] [${ts}] [Snowpack.cc:2170] Snowpack computation not completed\n`,
     );
+  }
+  if (plan.cmPerTechHour) {
+    const cm = plan.cm + plan.cmPerTechHour * techHoursOn();
+    succeed(() => [cm, cm * 3]);
+    process.exit(0);
   }
   succeed((_t, f) =>
     plan.melt

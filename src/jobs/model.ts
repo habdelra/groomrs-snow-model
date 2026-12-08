@@ -39,6 +39,7 @@ import {
   notModelledColumn,
 } from '../snowpack/column.ts';
 import { bareGroundSno } from '../snowpack/config.ts';
+import { buildSeed, type Seed } from '../snowpack/seed.ts';
 import {
   findGaps,
   joinRuns,
@@ -51,6 +52,7 @@ import {
 import type { OpenMeteoClient } from '../weather/open-meteo.ts';
 import {
   advanceManaged,
+  seedReport,
   type Checkpoint,
   type ManagedOutcome,
 } from './managed.ts';
@@ -139,6 +141,7 @@ export class SnowModel {
         resort,
         point,
         target,
+        'natural',
       );
       if (!existing) {
         progress[point.id] = 'running';
@@ -169,6 +172,53 @@ export class SnowModel {
           run,
           null,
         );
+      }
+      // A reported base depth: the managed chain starts from machine snow of
+      // that depth at `target`, built apart from the weather.
+      const baseDepthCm = job.request.baseDepthCm;
+      if (
+        baseDepthCm &&
+        !(await this.#checkpointFromJob(job, resort, point, target, 'seed'))
+      ) {
+        progress[point.id] = 'running';
+        await setProgress(job.id, progress);
+        let seed: Seed | undefined;
+        try {
+          seed = await buildSeed(this.#runDeps(), {
+            resort,
+            point,
+            at: target,
+            depthCm: baseDepthCm,
+          });
+        } catch (err) {
+          if (!(err instanceof ModelDivergedError)) throw err;
+          // The seed's forcing is synthetic and the same on every attempt,
+          // so a retry would fail the same way. Record the failed run and
+          // leave this point's managed chain on its natural start
+          // (managed.seed null) rather than fail the whole initialize.
+          await this.#recordRun(
+            job,
+            resort,
+            point,
+            'spinup',
+            err.startedAt ?? target,
+            err.failedAt ?? target,
+            err.partial,
+            null,
+          );
+        }
+        if (seed)
+          await this.#saveCheckpoint(
+            job,
+            resort,
+            point,
+            'spinup',
+            seed.run.forcing[0] ? new Date(seed.run.forcing[0].time) : target,
+            target,
+            seed.run,
+            null,
+            { scenario: 'seed', inputsHash: null },
+          );
       }
       progress[point.id] = 'complete';
       await setProgress(job.id, progress);
@@ -432,6 +482,7 @@ export class SnowModel {
             column: notModelledColumn(managedFailure.line, null),
             naturalSnowDepthCm: natural.snowDepthCm,
             appliedFrom: (start?.validTime ?? target).toISOString(),
+            seed: start ? seedReport(start) : null,
             groomedNights: [],
             technicalSnow: [],
             baseDepth: [],
@@ -698,7 +749,23 @@ export class SnowModel {
              ORDER BY valid_time ASC, created_at ASC LIMIT 1`,
             [latest.lineageId, point.id],
           );
-          return rows[0] && toCheckpoint(rows[0]);
+          const natural = rows[0] && toCheckpoint(rows[0]);
+          if (!natural) return undefined;
+          // A season initialized with a reported base depth starts the
+          // managed chain from its seed, at the same time as the spin-up.
+          const seed = await c.query(
+            `SELECT sc.id, sc.lineage_id, sc.valid_time, sc.sno_path, sc.snow_depth_cm, sc.melted_out_at,
+                    (j.request->>'baseDepthCm')::float AS reported_cm
+             FROM state_checkpoints sc JOIN jobs j ON j.id = sc.lineage_id
+             WHERE sc.lineage_id = $1 AND sc.point_id = $2 AND sc.scenario = 'seed'
+               AND sc.valid_time = $3
+             ORDER BY sc.created_at DESC LIMIT 1`,
+            [latest.lineageId, point.id, natural.validTime],
+          );
+          const row = seed.rows[0];
+          return row
+            ? { ...toCheckpoint(row), seededFromCm: Number(row.reported_cm) }
+            : natural;
         });
       },
       runDay: (
@@ -792,13 +859,15 @@ export class SnowModel {
     resort: Resort,
     point: ModelPoint,
     validTime: Date,
+    scenario: 'natural' | 'seed',
   ): Promise<Checkpoint | undefined> {
     return withClient(async (c) => {
       const { rows } = await c.query(
         `SELECT sc.id, sc.lineage_id, sc.valid_time, sc.sno_path, sc.snow_depth_cm, sc.melted_out_at
          FROM state_checkpoints sc JOIN model_runs mr ON mr.id = sc.produced_by_run_id
-         WHERE mr.job_id = $1 AND sc.resort_id = $2 AND sc.point_id = $3 AND sc.valid_time = $4`,
-        [job.id, resort.id, point.id, validTime],
+         WHERE mr.job_id = $1 AND sc.resort_id = $2 AND sc.point_id = $3 AND sc.valid_time = $4
+           AND sc.scenario = $5`,
+        [job.id, resort.id, point.id, validTime, scenario],
       );
       return rows[0] && toCheckpoint(rows[0]);
     });
@@ -815,7 +884,10 @@ export class SnowModel {
     // The state this run started from; null for a spin-up from bare ground,
     // which starts a new lineage named after its job.
     input: Checkpoint | null,
-    chain: { scenario: 'natural' | 'managed'; inputsHash: string | null } = {
+    chain: {
+      scenario: 'natural' | 'managed' | 'seed';
+      inputsHash: string | null;
+    } = {
       scenario: 'natural',
       inputsHash: null,
     },
@@ -843,7 +915,8 @@ export class SnowModel {
       await writeFile(snoPath, bareGroundSno(resort, point, to));
       log?.restarts.push({
         pointId: point.id,
-        scenario: chain.scenario,
+        // A seed is the managed chain's start.
+        scenario: chain.scenario === 'seed' ? 'managed' : chain.scenario,
         at: to.toISOString(),
         snowDepthCm: endDepthCm,
         reason: 'below_threshold',

@@ -48,6 +48,9 @@ const TRIAL_TOLERANCE_CM = 2;
 
 export interface Checkpoint {
   id: string;
+  // On the managed chain's starting state only: the reported base depth it
+  // was seeded from (InitializeRequest baseDepthCm).
+  seededFromCm?: number;
   lineageId: string;
   validTime: Date;
   snoPath: string;
@@ -416,6 +419,7 @@ export async function advanceManaged(
     machineSnowHours: tech,
     applied: {
       appliedFrom: t0.toISOString(),
+      seed: seedReport(start),
       groomedNights,
       technicalSnow,
       baseDepth: resolutions.map((r) => ({
@@ -596,3 +600,13 @@ async function saveResolution(
 }
 
 export { TECH_MM_PER_STEP };
+
+// `managed.seed`: what the managed chain was seeded from, or null when it
+// starts from the natural spin-up.
+export function seedReport(
+  start: Checkpoint,
+): { reportedCm: number; depthCm: number } | null {
+  return start.seededFromCm !== undefined
+    ? { reportedCm: start.seededFromCm, depthCm: round1(start.snowDepthCm) }
+    : null;
+}

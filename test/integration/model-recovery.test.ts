@@ -17,8 +17,9 @@ import type {
 // stack's Postgres, and works in its own scratch database, so nothing here
 // touches the service's data. It pins down what a client can't easily
 // provoke: a point SNOWPACK cannot model, a deep-column failure while state
-// advances, a melt-out carried from one saved state to the next, and a
-// base-depth reading the managed chain can't answer yet.
+// advances, a melt-out carried from one saved state to the next, a
+// base-depth reading the managed chain can't answer yet, and a managed chain
+// seeded from a reported base depth.
 
 const FAKE_SNOWPACK = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -120,7 +121,13 @@ function modelFor(r: Resort) {
 
 type Plan = Record<
   string,
-  { cm: number; melt?: boolean; fail?: string; neutralFails?: boolean }
+  {
+    cm: number;
+    melt?: boolean;
+    fail?: string;
+    neutralFails?: boolean;
+    cmPerTechHour?: number;
+  }
 >;
 
 async function run(
@@ -129,6 +136,7 @@ async function run(
   kind: 'initialize' | 'refresh',
   asOf: string,
   scenario: 'natural' | 'managed' = 'natural',
+  extra: { baseDepthCm?: number } = {},
 ): Promise<{ jobId: string; doc?: ResultDocument }> {
   process.env.FAKE_SNOWPACK_PLAN = JSON.stringify(plan);
   const { job } = await queue.createJob({
@@ -139,6 +147,7 @@ async function run(
     request: {
       input: {},
       asOf,
+      ...extra,
       ...(kind === 'refresh'
         ? {
             horizonHours: 48,
@@ -352,6 +361,92 @@ describe('model recovery with a fake SNOWPACK', () => {
         b.comparedAt,
       ]),
       [['it/unapplied/midday', '2026-01-11T00:00:00.000Z']],
+    );
+  });
+
+  test('a season initialized with a reported base depth starts the managed chain from it', async () => {
+    const r = resort('recovery-seed');
+    // The natural spin-up has no machine snow, so it stays bare; the seed's
+    // machine-snow hours build depth.
+    const plan: Plan = {
+      BASE: { cm: 0, cmPerTechHour: 3.4 },
+      SUMMIT: { cm: 0, cmPerTechHour: 3.4 },
+    };
+    const init = await run(
+      r,
+      plan,
+      'initialize',
+      '2026-01-10T06:00:00Z',
+      'natural',
+      { baseDepthCm: 25 },
+    );
+    const seeds = await db.withClient(async (c) => {
+      const { rows } = await c.query<{
+        point_id: string;
+        valid_time: Date;
+        snow_depth_cm: number;
+        lineage_id: string;
+      }>(
+        `SELECT point_id, valid_time, snow_depth_cm, lineage_id FROM state_checkpoints
+         WHERE resort_id = $1 AND scenario = 'seed' ORDER BY point_id`,
+        [r.id],
+      );
+      return rows;
+    });
+    assert.deepEqual(
+      seeds.map((s) => [
+        s.point_id,
+        s.valid_time.toISOString(),
+        s.snow_depth_cm,
+        s.lineage_id,
+      ]),
+      [
+        ['base', '2026-01-10T00:00:00.000Z', 23.8, init.jobId],
+        ['summit', '2026-01-10T00:00:00.000Z', 23.8, init.jobId],
+      ],
+    );
+    // The natural chain is untouched by the seed.
+    const natural = await checkpoints(r.id, 'base');
+    assert.ok(
+      natural.some(
+        (c) =>
+          c.valid_time.toISOString() === '2026-01-10T00:00:00.000Z' &&
+          c.snow_depth_cm === 0,
+      ),
+    );
+
+    const { doc } = await run(
+      r,
+      plan,
+      'refresh',
+      '2026-01-10T13:00:00Z',
+      'managed',
+    );
+    for (const p of doc!.points) {
+      assert.equal(p.managed!.appliedFrom, '2026-01-10T00:00:00.000Z');
+      assert.deepEqual(p.managed!.seed, { reportedCm: 25, depthCm: 23.8 });
+    }
+    // With no observation yet, a seeded season still refreshes managed by
+    // default: the route asks hasSeededLineage.
+    assert.equal(
+      await queue.hasSeededLineage(r.id, '2025/26', r.configVersion),
+      true,
+    );
+
+    // A season initialized without one starts from the spin-up.
+    const plain = resort('recovery-no-seed');
+    await run(plain, plan, 'initialize', '2026-01-10T06:00:00Z');
+    const unseeded = await run(
+      plain,
+      plan,
+      'refresh',
+      '2026-01-10T13:00:00Z',
+      'managed',
+    );
+    assert.equal(unseeded.doc!.points[0]!.managed!.seed, null);
+    assert.equal(
+      await queue.hasSeededLineage(plain.id, '2025/26', plain.configVersion),
+      false,
     );
   });
 });

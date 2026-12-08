@@ -67,9 +67,27 @@ mise run probe:open-meteo <id> -- --models ecmwf_ifs025,gfs_seamless
 - `mise run stack:up` to rebuild, then initialize and refresh a recent winter date, and check that snow depth and layers are plausible:
 
 ```sh
+set -a; . ./.env; set +a   # SNOW_MODEL_API_KEY; never echo it
 curl -s -XPOST localhost:8090/v1/resorts/<id>/seasons/<season>/initialize \
+  -H "Authorization: Bearer $SNOW_MODEL_API_KEY" \
   -H 'content-type: application/json' -d '{"idempotencyKey":"<id>-check","asOf":"<winter date>"}'
 ```
+
+### Onboarding in season
+
+A resort added mid-season comes with the base depth it reports that day. Initialize the current season **on the onboarding day** (`asOf` = the start of that UTC day or later, never earlier) with `baseDepthCm`, the reported base in cm:
+
+```sh
+set -a; . ./.env; set +a
+curl -s -XPOST localhost:8090/v1/resorts/<id>/seasons/<season>/initialize \
+  -H "Authorization: Bearer $SNOW_MODEL_API_KEY" \
+  -H 'content-type: application/json' \
+  -d '{"idempotencyKey":"<id>-<season>-onboard-seed","asOf":"<onboarding day>T12:00:00Z","baseDepthCm":<cm>}'
+```
+
+The managed snowpack then starts from a seed of that depth at the start of the onboarding day (`managed.seed` in the result: `reportedCm` and the modelled `depthCm`, within about 1.5 cm). Refreshes of a seeded season default to `managed` even before any observation (`hasSeededLineage` in `src/jobs/queue.ts`). Also post the reading as a `base_depth` observation so it is on record with its source. On the onboarding day itself the refresh lists it as `no_days_before`; the next day's refresh answers it with little or no change, since the seed already holds it.
+
+Don't initialize further back so the reading has days to "take": two weeks of real weather before onboarding melt or reshape what the resort reports, so the first forecast no longer starts from their number. Verify with a managed refresh that `managed.seed` is set and `state.snowDepthCm` is near the report at each point.
 
 ## Adding a resort through the API
 
@@ -92,7 +110,7 @@ curl -s -XPOST localhost:8090/v1/resorts \
 # 409 resort_exists: the id exists with a different config; 403: the key lacks can_add_resorts
 ```
 
-Then initialize its current season (section 4). Adding runs nothing, and a refresh is `blocked` with `not_initialized` until then.
+Then initialize its current season (section 4, "Onboarding in season" below). Adding runs nothing, and a refresh is `blocked` with `not_initialized` until then.
 
 What happens underneath, and the traps:
 
