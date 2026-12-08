@@ -15,6 +15,11 @@ export const InitializeRequest = z.object({
   asOf: isoTime.optional(),
   // Overrides the resort's spin-up length (days before typical opening).
   spinupDays: z.number().int().min(1).max(365).optional(),
+  // The resort's reported base depth at asOf, for a resort onboarded in
+  // season. The managed chain then starts from machine snow of this depth at
+  // every point instead of from the natural spin-up, so the weather before
+  // onboarding doesn't change the starting depth.
+  baseDepthCm: z.number().positive().max(1000).optional(),
 });
 export type InitializeRequest = z.infer<typeof InitializeRequest>;
 
@@ -159,6 +164,18 @@ export const ManagedPoint = z.object({
   // The first day the managed chain covers; earlier observations are stored
   // but not applied.
   appliedFrom: isoTime,
+  // Set when the season was initialized with a reported base depth: the
+  // managed chain started at `appliedFrom` from machine snow of `depthCm`
+  // (as close to `reportedCm` as whole machine-snow hours allow) instead of
+  // from the natural spin-up. Null when it started from the spin-up; absent
+  // on results made before it was added.
+  seed: z
+    .object({
+      reportedCm: z.number().describe('cm'),
+      depthCm: z.number().describe('cm at appliedFrom'),
+    })
+    .nullable()
+    .optional(),
   groomedNights: z.array(
     z.object({
       time: isoTime,

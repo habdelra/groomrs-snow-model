@@ -365,6 +365,9 @@ export async function registerRoutes(app: FastifyInstance, deps: ApiDeps) {
           ...(parsed.data.spinupDays
             ? { spinupDays: parsed.data.spinupDays }
             : {}),
+          ...(parsed.data.baseDepthCm
+            ? { baseDepthCm: parsed.data.baseDepthCm }
+            : {}),
         },
       );
     },

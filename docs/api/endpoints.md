@@ -354,11 +354,12 @@ Creates an **initialize** job: a seasonal spin-up from bare ground through the s
 }
 ```
 
-| Field            | Type    | Required | Description                                                                                                                                                                  |
-| ---------------- | ------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `idempotencyKey` | string  | yes      | 1–200 characters. See [Idempotency](jobs.md#idempotency).                                                                                                                    |
-| `asOf`           | string  | no       | ISO-8601 UTC (`Z`). The state is built through the start of this UTC day. Defaults to the time the job is created. Must not be in the future, and must fall within `season`. |
-| `spinupDays`     | integer | no       | 1–365. Overrides the resort's `season.spinupDays`: the spin-up starts this many days before the season's typical opening.                                                    |
+| Field            | Type    | Required | Description                                                                                                                                                                                                                                                           |
+| ---------------- | ------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `idempotencyKey` | string  | yes      | 1–200 characters. See [Idempotency](jobs.md#idempotency).                                                                                                                                                                                                             |
+| `asOf`           | string  | no       | ISO-8601 UTC (`Z`). The state is built through the start of this UTC day. Defaults to the time the job is created. Must not be in the future, and must fall within `season`.                                                                                          |
+| `spinupDays`     | integer | no       | 1–365. Overrides the resort's `season.spinupDays`: the spin-up starts this many days before the season's typical opening.                                                                                                                                             |
+| `baseDepthCm`    | number  | no       | Over 0, at most 1000. The base depth the resort reports now, in cm. When given, each point's **managed** snowpack starts from that depth at the spin-up's end, not from the natural spin-up state. See [Seeding the managed snowpack](#seeding-the-managed-snowpack). |
 
 **Responses**
 
@@ -404,6 +405,14 @@ An initialize job never produces a result document, so its `resultId` stays `nul
 | `404`  | `not_found`            | Unknown resort.                                                                                                     |
 | `400`  | `bad_request`          | Season id has the wrong form for the hemisphere; body fails validation; `asOf` is in the future or not in `season`. |
 | `409`  | `idempotency_conflict` | `idempotencyKey` was already used for a different request. `details.jobId` names the existing job.                  |
+
+#### Seeding the managed snowpack
+
+Onboard a resort in season with `baseDepthCm` set to the base depth it reports that day, and `asOf` on that day. The natural spin-up runs as usual. Then, for each point, the job builds a **seed**: SNOWPACK makes machine snow from bare ground over synthetic steady cold (−8 °C, calm, overcast, no sun or precipitation), with whole hours of snowmaking and a day to settle, so it reaches the reported depth at the spin-up's end. It searches the hours until the depth is within 1.5 cm of the report, or as close as whole hours allow. None of the real weather before `asOf` reaches the seed. The managed snowpack starts from the seed, and every managed result reports it in [`managed.seed`](result-document.md#managed). The natural snowpack is untouched.
+
+The same depth goes in as a `base_depth` observation, so it stays on record. A reading on the spin-up's own UTC day is answered by the first refresh on a later day (see [Observations](../observations.md)). Because the seed already holds that depth, it adds little or nothing.
+
+Without `baseDepthCm`, the managed snowpack starts from the natural spin-up state. Changing `baseDepthCm` is a different request, so it needs a new `idempotencyKey`, and the new initialize starts a new lineage.
 
 A request can be accepted and the job still end up `blocked` with reason `before_spinup`, when `asOf`'s day is not after the spin-up start (typical opening minus `spinupDays`). See [Jobs](jobs.md#blocked-reasons).
 

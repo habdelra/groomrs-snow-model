@@ -29,6 +29,8 @@ export interface JobRequest {
   input: Record<string, unknown>;
   asOf: string;
   spinupDays?: number;
+  // Initialize only: the reported base depth the managed chain starts from.
+  baseDepthCm?: number;
   horizonHours?: number;
   // Resolved when the job is created: see RefreshRequest.
   scenario?: 'natural' | 'managed';
