@@ -116,32 +116,33 @@ Observations dated before the season's spin-up state are stored but not applied.
 
 ```sh
 BASE=http://127.0.0.1:8090
+AUTH="Authorization: Bearer $SNOW_MODEL_API_KEY"   # your key; see Base URL and authentication
 
 # 1. Find the resort and its model points.
-curl -s $BASE/v1/resorts/vail-co
+curl -s -H "$AUTH" $BASE/v1/resorts/vail-co
 
 # 2. Initialize the 2025/26 season through 1 Feb 2026.
-curl -s -XPOST $BASE/v1/resorts/vail-co/seasons/2025-26/initialize \
+curl -s -XPOST -H "$AUTH" $BASE/v1/resorts/vail-co/seasons/2025-26/initialize \
   -H 'content-type: application/json' \
   -d '{"idempotencyKey":"initialize/vail-co/2025-26","asOf":"2026-02-01T12:00:00Z","spinupDays":30}'
 # → 202 {"jobId":"9465f067-…","created":true,"job":{…,"status":"queued"}}
 
 # 3. Poll until the job leaves "queued"/"running".
-curl -s $BASE/v1/jobs/9465f067-…
+curl -s -H "$AUTH" $BASE/v1/jobs/9465f067-…
 # → {"status":"complete","resultId":null,…}   (initialize jobs produce no result)
 
 # 4. Refresh: advance to 3 Feb and run 48 hours forward.
-curl -s -XPOST $BASE/v1/resorts/vail-co/refresh \
+curl -s -XPOST -H "$AUTH" $BASE/v1/resorts/vail-co/refresh \
   -H 'content-type: application/json' \
   -d '{"idempotencyKey":"refresh/vail-co/2026-02-03","asOf":"2026-02-03T06:00:00Z","horizonHours":48}'
 # → 202 {"jobId":"05557bb1-…",…}
 
 # 5. Poll the refresh job; when complete it carries a resultId.
-curl -s $BASE/v1/jobs/05557bb1-…
+curl -s -H "$AUTH" $BASE/v1/jobs/05557bb1-…
 # → {"status":"complete","resultId":"69a02752-…",…}
 
 # 6. Fetch the result, keeping only the top 20 cm of each snow profile.
-curl -s "$BASE/v1/results/69a02752-…?profileDepthCm=20"
+curl -s -H "$AUTH" "$BASE/v1/results/69a02752-…?profileDepthCm=20"
 ```
 
 A daily pipeline normally initializes each season once, then calls refresh once per run with an idempotency key derived from the job kind, resort and date (for example `refresh/vail-co/2026-02-03`), so retries never duplicate work.
@@ -152,26 +153,26 @@ The same pipeline with observations, at Blue Mountain (the ids are from the live
 
 ```sh
 # 1. What does the service already hold?
-curl -s $BASE/v1/resorts/blue-mountain-pa/observations/latest
+curl -s -H "$AUTH" $BASE/v1/resorts/blue-mountain-pa/observations/latest
 # → {"through":"2026-02-20T12:00:00.000Z","lastChangedAt":"…","latest":{…},"counts":{…}}
 
 # 2. Send everything newer, with what you have sent up to.
-curl -s -XPOST $BASE/v1/resorts/blue-mountain-pa/observations \
+curl -s -XPOST -H "$AUTH" $BASE/v1/resorts/blue-mountain-pa/observations \
   -H 'content-type: application/json' \
   -d '{"idempotencyKey":"docs/blue-mountain-pa/obs/2026-02-21T12:00Z","through":"2026-02-21T12:00:00Z","observations":[…]}'
 # → 201 {"batchId":"2e650e03-…","counts":{"accepted":3,"amended":0,"unchanged":0},"earliestAffected":"2026-02-21T00:30:00.000Z",…}
 # (A second batch with a staff amendment followed, through 2026-02-21T15:00:00Z.)
 
 # 3. Refresh. The resort has observations for 2025/26, so this is managed.
-curl -s -XPOST $BASE/v1/resorts/blue-mountain-pa/refresh \
+curl -s -XPOST -H "$AUTH" $BASE/v1/resorts/blue-mountain-pa/refresh \
   -H 'content-type: application/json' \
   -d '{"idempotencyKey":"docs/refresh/blue-mountain-pa/2026-02-20/managed","asOf":"2026-02-20T06:00:00Z","horizonHours":48,"snowmakingForecast":"predicted"}'
 # → 202 {"jobId":"3eb2ecd0-…",…}
 
 # 4. Poll, then fetch the result.
-curl -s $BASE/v1/jobs/3eb2ecd0-…
+curl -s -H "$AUTH" $BASE/v1/jobs/3eb2ecd0-…
 # → {"status":"complete","resultId":"42d0d4c8-…",…}
-curl -s "$BASE/v1/results/42d0d4c8-…?profileDepthCm=20"
+curl -s -H "$AUTH" "$BASE/v1/results/42d0d4c8-…?profileDepthCm=20"
 # → {"scenario":"managed","provenance":{…,"observationsThrough":"2026-02-21T15:00:00.000Z","managedRulesVersion":"managed/1"},"points":[{…,"managed":{…}}],…}
 ```
 
