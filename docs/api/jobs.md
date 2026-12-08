@@ -27,7 +27,10 @@ Poll every second or two until `status` is no longer `queued` or `running`:
 ```ts
 async function waitForJob(jobId: string): Promise<Job> {
   for (;;) {
-    const res = await fetch(`${BASE_URL}/v1/jobs/${jobId}`);
+    const res = await fetch(`${BASE_URL}/v1/jobs/${jobId}`, {
+      headers: { authorization: `Bearer ${API_KEY}` },
+    });
+    if (!res.ok) throw new Error(`GET /v1/jobs/${jobId}: ${res.status}`);
     const job = await res.json();
     if (job.status !== 'queued' && job.status !== 'running') return job;
     await new Promise((r) => setTimeout(r, 1000));

@@ -31,11 +31,12 @@ pnpm install
 
 ## Quick start
 
-Every endpoint except `GET /health/live` needs an API key, sent as `Authorization: Bearer <key>` ([details](docs/api/overview.md#base-url-and-authentication), [issuing keys](docs/api-keys.md)). Issue one for yourself into `.env` once, then load it into the shell without printing it:
+Every endpoint except `GET /health/live` needs an API key, sent as `Authorization: Bearer <key>` ([details](docs/api/overview.md#base-url-and-authentication), [issuing keys](docs/api-keys.md)). Issue one for yourself into `.env` once (the guard skips it when `.env` already has one, since each `key:create` mints a new key and leaves the old one live), then load it into the shell without printing it:
 
 ```sh
 mise run stack:up                      # Postgres + Open-Meteo + snow-model, waits until healthy
-mise run key:create --name "<you> (local)" --email <you> --env   # writes SNOW_MODEL_API_KEY to .env
+grep -q '^SNOW_MODEL_API_KEY=' .env 2>/dev/null \
+  || mise run key:create --name "<you> (local)" --email <you> --env   # once: writes SNOW_MODEL_API_KEY to .env
 set -a; . ./.env; set +a               # load the key; never echo it
 AUTH="Authorization: Bearer $SNOW_MODEL_API_KEY"
 
@@ -214,7 +215,8 @@ CI (`.github/workflows/ci.yml`) runs the type check, lint and unit tests in one 
 Boxel's automations call the service through `callApi` operations, so it has to be reachable over HTTPS with a key. Until it is hosted, it runs here and ngrok tunnels to it:
 
 ```sh
-mise run key:create --name "Local tools" --email <you> --env   # key for the local tools, in .env
+grep -q '^SNOW_MODEL_API_KEY=' .env 2>/dev/null \
+  || mise run key:create --name "Local tools" --email <you> --env   # key for the local tools, in .env (skip if the quick start made one)
 mise run tunnel-service install   # ngrok on NGROK_URL, kept running; refuses unless keys are enforced
 mise run key:create --name "Boxel <workspace> automations" --email <you> --raw \
   | boxel keys add groomrs-snow-model --stdin                  # Boxel's own key, never displayed
