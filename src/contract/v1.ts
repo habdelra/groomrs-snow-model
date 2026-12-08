@@ -111,10 +111,25 @@ export const BaseDepthObservation = z
     status: z.enum(['reported', 'not_reported', 'unavailable']),
     depthCm: z.number().min(0).max(2000).optional().describe('cm'),
     measuredWhere: z.string().max(200).optional(),
+    // Reset the managed snowpack to this depth: from this reading on, the
+    // managed chain starts again from a seed of depthCm (like an initialize
+    // with baseDepthCm), instead of nudging toward it with machine snow.
+    reset: z.boolean().optional(),
   })
   .refine((o) => o.status !== 'reported' || o.depthCm !== undefined, {
     message: 'a reported base depth needs depthCm',
-  });
+  })
+  .refine((o) => !o.reset || o.status === 'reported', {
+    message: 'only a reported base depth can reset the model',
+  })
+  // A seed always holds at least an hour of machine snow, and the initialize
+  // seed's baseDepthCm stops at 1000.
+  .refine(
+    (o) =>
+      !o.reset ||
+      (o.depthCm !== undefined && o.depthCm > 0 && o.depthCm <= 1000),
+    { message: 'a reset needs 0 < depthCm <= 1000' },
+  );
 
 export const Observation = z.union([
   GroomingObservation,
@@ -173,6 +188,19 @@ export const ManagedPoint = z.object({
     .object({
       reportedCm: z.number().describe('cm'),
       depthCm: z.number().describe('cm at appliedFrom'),
+    })
+    .nullable()
+    .optional(),
+  // Set when a base-depth reading marked `reset` applies: the managed chain
+  // starts again at `at` (= appliedFrom) from machine snow of `depthCm`, as
+  // close to `reportedCm` as whole hours allow. Null when no reset applies;
+  // absent on results made before it was added.
+  reset: z
+    .object({
+      observationKey: z.string(),
+      at: isoTime,
+      reportedCm: z.number().describe('cm'),
+      depthCm: z.number().describe('cm at `at`'),
     })
     .nullable()
     .optional(),
@@ -288,7 +316,11 @@ export const ManagedPoint = z.object({
   // 'no_days_before' when the reading is on the chain's first day and the
   // refresh's asOf is too, so no earlier day can take machine snow (the first
   // refresh on a later UTC day answers it); 'at_chain_start' when the reading
-  // is at `appliedFrom` itself, which no refresh answers. Absent on results
+  // is at `appliedFrom` itself, which no refresh answers; 'reset_not_modelled'
+  // when a reset reading's seed could not be modelled (SNOWPACK diverged), so
+  // the chain did not restart from it; 'superseded_by_reset' when the reading
+  // comes after the reset that applies but on its UTC day, which the reset
+  // wins. Absent on results
   // made before it was added, and on a point whose managed chain could not be
   // modelled.
   unappliedBaseDepth: z
@@ -296,7 +328,12 @@ export const ManagedPoint = z.object({
       z.object({
         observationKey: z.string(),
         validFrom: isoTime,
-        reason: z.enum(['no_days_before', 'at_chain_start']),
+        reason: z.enum([
+          'no_days_before',
+          'at_chain_start',
+          'reset_not_modelled',
+          'superseded_by_reset',
+        ]),
       }),
     )
     .optional(),
