@@ -92,7 +92,7 @@ curl -s -XPOST localhost:8090/v1/resorts \
 # 409 resort_exists: the id exists with a different config; 403: the key lacks can_add_resorts
 ```
 
-Then initialize its current season (section 4). Adding runs nothing, and a refresh is `blocked` with `not_initialized` until then.
+Then initialize its current season (see *Initializing a new resort's season* below). Adding runs nothing, and a refresh is `blocked` with `not_initialized` until then.
 
 What happens underneath, and the traps:
 
@@ -103,6 +103,29 @@ What happens underneath, and the traps:
 - **The schema is an HTTP boundary.** `weather.model` is a path segment of the weather cache (`^[a-z0-9_]+$`), `name` and `region` go into SMET headers (no control characters), and `timezone` must be a zone `Intl` accepts. Whether Open-Meteo actually serves the model is not checked; a bad one shows up later as `weather_coverage` or failed jobs, so probe first. Fields outside the schema are dropped silently, as with YAML.
 - **One process, one registry.** A resort added on one process is seen by another process sharing the database only after that one restarts (or receives a POST of the same id). Fine for the single Compose container; a second replica needs a reload mechanism (or a database lookup when the registry misses) first, or its worker blocks the resort's jobs with `unknown_resort`.
 - The shared-stack integration tests never create a resort (there's no delete, and it would show to every client of the stack); `resorts.test.ts` checks 403/400/200/409 against Vail. Creation, the Postgres store's conflict branch, the `jsonb` round trip and the reload at startup are covered by `test/integration/resort-store.test.ts` on a scratch database, and the route by `test/unit/add-resort.test.ts` with a stand-in store.
+
+## Initializing a new resort's season
+
+A resort is usually onboarded in season, with the resort's own base-depth report as its first observation. Initialize so that report reaches the first forecast:
+
+```sh
+curl -s -XPOST localhost:8090/v1/resorts/<id>/seasons/<season>/initialize \
+  -H "Authorization: Bearer $SNOW_MODEL_API_KEY" -H 'content-type: application/json' \
+  -d '{"asOf":"<start of the resort's local day, 14 days before today, as UTC>","idempotencyKey":"<id>-<season>-onboard"}'
+```
+
+- **Why 14 days back.**
+  - The managed chain starts at the start of `asOf`'s UTC day (`t0`), and a refresh brings it to the start of its own UTC day.
+  - With `asOf` today, the first refresh's target is `t0` itself. The onboarding-day reading is `no_days_before`, and the first forecast reads no snow (Phoenix Park, Stratton).
+  - A reading puts its machine snow in the cold hours of up to `BASE_DEPTH_WINDOW_DAYS` (14, `src/observations/plan.ts`) before it, so 14 days gives it the whole window.
+  - One day back is not enough. Stratton's 7 Dec had no cold hours, and the 25 cm went to weather error.
+- **It is safe for a new resort.** There are no observations before `asOf` to re-answer, so the snowpack-runtime skill's warning against moving the chain start (which is about existing answers) does not apply.
+- **Always pass `asOf`.** Left out, the season starts at the current UTC day, which for a resort west of UTC can already be tomorrow (Mammoth); the forecast is then `not_initialized`.
+- **A resort initialized too late:** initialize again with the earlier `asOf` and a new idempotency key. Refreshes use the newest completed initialize's lineage.
+- **Check:** after the reading is stored, run a managed refresh with a throwaway key and the resort's `snowmakingSeason`.
+  - `managed.unappliedBaseDepth` should be absent.
+  - Each point's `managed.baseDepth[0].readAs` should be `machine_snow`, or a weather-error reason that fits the weather.
+  - A thaw or rain in the window can still melt the machine snow added. Stratton's base added 4 h and ended at 0 cm after a wet week.
 
 ## Changing an existing resort
 
