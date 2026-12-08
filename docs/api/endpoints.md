@@ -285,7 +285,7 @@ The first request for a month that isn't cached yet fetches it from Open-Meteo a
 **Example**
 
 ```sh
-curl -s 'http://127.0.0.1:8090/v1/resorts/vail-co/weather?point=summit&start=2026-01-20T00:00:00Z&end=2026-01-20T02:00:00Z'
+curl -s -H "Authorization: Bearer $SNOW_MODEL_API_KEY" 'http://127.0.0.1:8090/v1/resorts/vail-co/weather?point=summit&start=2026-01-20T00:00:00Z&end=2026-01-20T02:00:00Z'
 ```
 
 **Response** `200`
@@ -745,7 +745,7 @@ Unlike the weather endpoint's `start`/`end`, `from` and `to` must be full UTC ti
 **Example** (from the live stack)
 
 ```sh
-curl -s 'http://127.0.0.1:8090/v1/resorts/blue-mountain-pa/observations?kind=grooming&from=2026-02-21T00:00:00Z&revisions=all'
+curl -s -H "Authorization: Bearer $SNOW_MODEL_API_KEY" 'http://127.0.0.1:8090/v1/resorts/blue-mountain-pa/observations?kind=grooming&from=2026-02-21T00:00:00Z&revisions=all'
 ```
 
 **Response** `200`
@@ -898,7 +898,7 @@ Any file in the run directory can be fetched, including the inputs under `input/
 A managed result's forecast is two SNOWPACK runs per point: the window's first UTC day, then the rest (see [Jobs: managed refreshes](jobs.md#managed-refreshes)). `files.runs` lists both, each with the span it covers; each run's `.smet` and `.pro` cover only its own span, while the result's `met` and `profiles` join them over the whole window. `files.runId` and `files.names` are the first run.
 
 ```sh
-curl -s http://127.0.0.1:8090/v1/runs/f5e683d4-3086-402f-8bea-5b85ac617847/files/output/BASE_run.pro
+curl -s -H "Authorization: Bearer $SNOW_MODEL_API_KEY" http://127.0.0.1:8090/v1/runs/f5e683d4-3086-402f-8bea-5b85ac617847/files/output/BASE_run.pro
 ```
 
 **Response** `200`, `content-type: text/plain; charset=utf-8`, with the file's contents. These files are in SNOWPACK's **native SI units** (K, m, fractions), not the API's metric units.

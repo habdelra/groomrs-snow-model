@@ -40,9 +40,10 @@ Example responses in the docs come from the running stack, not from memory. Afte
 
 ```sh
 mise run stack:up                                   # rebuild: the container runs a copy of src/
-curl -s localhost:8090/v1/resorts/vail-co
-curl -s 'localhost:8090/v1/resorts/vail-co/results/latest?profileDepthCm=5' | jq '.points[0] | {state, files, met0: .met[0], prof0: .profiles[0]}'
-curl -s -XPOST localhost:8090/v1/resorts/vail-co/refresh -H 'content-type: application/json' -d '{}'   # error shapes
+set -a; . ./.env; set +a; AUTH="Authorization: Bearer $SNOW_MODEL_API_KEY"   # every path but /health/live needs it; never echo it
+curl -s -H "$AUTH" localhost:8090/v1/resorts/vail-co
+curl -s -H "$AUTH" 'localhost:8090/v1/resorts/vail-co/results/latest?profileDepthCm=5' | jq '.points[0] | {state, files, met0: .met[0], prof0: .profiles[0]}'
+curl -s -XPOST -H "$AUTH" localhost:8090/v1/resorts/vail-co/refresh -H 'content-type: application/json' -d '{}'   # error shapes
 ```
 
 Check claims about edge cases the same way, by sending the request, before writing them down. Several looked obvious and were wrong when tested:

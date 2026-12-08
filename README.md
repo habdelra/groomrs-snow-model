@@ -31,26 +31,35 @@ pnpm install
 
 ## Quick start
 
+Every endpoint except `GET /health/live` needs an API key, sent as `Authorization: Bearer <key>` ([details](docs/api/overview.md#base-url-and-authentication), [issuing keys](docs/api-keys.md)). Issue one for yourself into `.env` once (the guard skips it when `.env` already has one, since each `key:create` mints a new key and leaves the old one live), then load it into the shell without printing it:
+
 ```sh
 mise run stack:up                      # Postgres + Open-Meteo + snow-model, waits until healthy
-curl -s localhost:8090/health
-curl -s localhost:8090/v1/resorts
+grep -q '^SNOW_MODEL_API_KEY=' .env 2>/dev/null \
+  || mise run key:create --name "<you> (local)" --email <you> --env   # once: writes SNOW_MODEL_API_KEY to .env
+set -a; . ./.env; set +a               # load the key; never echo it
+AUTH="Authorization: Bearer $SNOW_MODEL_API_KEY"
+
+curl -s localhost:8090/health/live                       # {"ok":true}, the only open path
+curl -s -H "$AUTH" localhost:8090/health
+curl -s -H "$AUTH" localhost:8090/v1/resorts
+curl -s -o /dev/null -w '%{http_code}\n' localhost:8090/v1/resorts   # 401 without the key
 ```
 
-Spin up last winter at Vail and get a 48-hour result:
+Spin up last winter at Vail and get a 48-hour result (with `AUTH` set as above):
 
 ```sh
-curl -s -XPOST localhost:8090/v1/resorts/vail-co/seasons/2025-26/initialize \
+curl -s -XPOST -H "$AUTH" localhost:8090/v1/resorts/vail-co/seasons/2025-26/initialize \
   -H 'content-type: application/json' \
   -d '{"idempotencyKey":"vail-2025-26","asOf":"2026-02-01T12:00:00Z","spinupDays":30}'
 # → {"jobId":"…"}; poll until status is "complete"
-curl -s localhost:8090/v1/jobs/<jobId>
+curl -s -H "$AUTH" localhost:8090/v1/jobs/<jobId>
 
-curl -s -XPOST localhost:8090/v1/resorts/vail-co/refresh \
+curl -s -XPOST -H "$AUTH" localhost:8090/v1/resorts/vail-co/refresh \
   -H 'content-type: application/json' \
   -d '{"idempotencyKey":"vail-2026-02-03","asOf":"2026-02-03T06:00:00Z","horizonHours":48}'
-curl -s localhost:8090/v1/jobs/<jobId>                       # → resultId
-curl -s 'localhost:8090/v1/results/<resultId>?profileDepthCm=20'
+curl -s -H "$AUTH" localhost:8090/v1/jobs/<jobId>                       # → resultId
+curl -s -H "$AUTH" 'localhost:8090/v1/results/<resultId>?profileDepthCm=20'
 ```
 
 ## Tasks
@@ -206,7 +215,8 @@ CI (`.github/workflows/ci.yml`) runs the type check, lint and unit tests in one 
 Boxel's automations call the service through `callApi` operations, so it has to be reachable over HTTPS with a key. Until it is hosted, it runs here and ngrok tunnels to it:
 
 ```sh
-mise run key:create --name "Local tools" --email <you> --env   # key for the local tools, in .env
+grep -q '^SNOW_MODEL_API_KEY=' .env 2>/dev/null \
+  || mise run key:create --name "Local tools" --email <you> --env   # key for the local tools, in .env (skip if the quick start made one)
 mise run tunnel-service install   # ngrok on NGROK_URL, kept running; refuses unless keys are enforced
 mise run key:create --name "Boxel <workspace> automations" --email <you> --raw \
   | boxel keys add groomrs-snow-model --stdin                  # Boxel's own key, never displayed
