@@ -949,6 +949,78 @@ test('on a short record, the latest sighting decides snowmaking ahead', () => {
   assert.equal(full.sighting, null);
 });
 
+test('on a short record, a sighting decides even when the record holds a few machine-snow hours, unscaled', () => {
+  const target = new Date('2026-01-16T00:00:00Z');
+  const historyFrom = new Date('2026-01-14T00:00:00Z');
+  const pastCold = coldHours('2026-01-14T00:00:00.000Z', 20);
+  // Two machine-snow hours: the record alone would say 0.1.
+  const pastMachineSnow = new Set([
+    '2026-01-14T02:00:00.000Z',
+    '2026-01-14T03:00:00.000Z',
+  ]);
+  const opts = {
+    target,
+    pastCold,
+    pastMachineSnow,
+    futureCold: coldHours('2026-01-16T00:00:00.000Z', 40),
+    timeZone: 'UTC',
+    historyFrom,
+    // A thin layer per hour, which would scale the record's hours down.
+    machineSnowDepthCm: 0.4,
+  };
+  const seen = {
+    observationKey: 'k',
+    status: 'observed' as const,
+    validFrom: '2026-01-15T13:00:00.000Z',
+  };
+  const record = predictSnowmaking({ ...opts, sighting: null });
+  assert.equal(record.reason, 'recent_production');
+  assert.equal(record.utilisation, 0.1);
+
+  const yes = predictSnowmaking({ ...opts, sighting: seen });
+  assert.equal(yes.reason, 'seen_recently');
+  assert.equal(yes.utilisation, SNOWMAKING_SIGHTING_UTILISATION);
+  assert.deepEqual(yes.sighting, seen);
+  // Not scaled by the record's depth per hour.
+  const unscaled = predictSnowmaking({
+    ...opts,
+    machineSnowDepthCm: undefined,
+    sighting: seen,
+  });
+  assert.deepEqual(yes.hours, unscaled.hours);
+  assert.ok(yes.hours.length > record.hours.length);
+
+  const no = predictSnowmaking({
+    ...opts,
+    sighting: { ...seen, status: 'not_observed' },
+  });
+  assert.equal(no.reason, 'not_seen_recently');
+  assert.deepEqual(no.hours, []);
+});
+
+test("a webcam's \"no snowmaking seen\" doesn't count as a sighting; a person's does", () => {
+  const target = new Date('2026-01-16T00:00:00Z');
+  const latest = (obs: StoredObservation[]) =>
+    latestSnowmakingSighting(resort, base, obs, target);
+  const staffSeen = snowmakingSeen('observed', '2026-01-15T10:00:00Z');
+  const webcamNotSeen = snowmakingSeen('not_observed', '2026-01-15T20:00:00Z', {
+    source: 'webcam',
+  } as Partial<Observation>);
+  assert.equal(latest([staffSeen, webcamNotSeen])!.status, 'observed');
+  assert.equal(latest([webcamNotSeen]), null);
+  // A webcam seeing snowmaking still counts.
+  const webcamSeen = snowmakingSeen('observed', '2026-01-15T21:00:00Z', {
+    source: 'webcam',
+  } as Partial<Observation>);
+  assert.equal(
+    latest([webcamNotSeen, webcamSeen])!.validFrom,
+    '2026-01-15T21:00:00.000Z',
+  );
+  // A person's "not seen" later than the staff "seen" wins.
+  const staffNotSeen = snowmakingSeen('not_observed', '2026-01-15T22:00:00Z');
+  assert.equal(latest([staffSeen, staffNotSeen])!.status, 'not_observed');
+});
+
 test('the latest yes-or-no snowmaking sighting for the point counts, from 48 hours back to the end of the day', () => {
   const target = new Date('2026-01-16T00:00:00Z');
   const latest = (obs: StoredObservation[]) =>
