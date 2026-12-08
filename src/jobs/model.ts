@@ -180,6 +180,8 @@ export class SnowModel {
         baseDepthCm &&
         !(await this.#checkpointFromJob(job, resort, point, target, 'seed'))
       ) {
+        progress[point.id] = 'running';
+        await setProgress(job.id, progress);
         let seed: Seed | undefined;
         try {
           seed = await buildSeed(this.#runDeps(), {
