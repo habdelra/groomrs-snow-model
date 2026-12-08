@@ -102,8 +102,12 @@ export async function buildSeed(
 
   const runWith = async (count: number): Promise<PointRunResult> => {
     const techHours = new Set<string>();
+    // A SMET row's PSUM_TECH falls in the hour ending at its time, so the
+    // last machine-snow row is SEED_SETTLE_HOURS before `at`: every trial
+    // settles for exactly that long.
+    const start = addHours(at, -(SEED_SETTLE_HOURS + count - 1));
     for (let i = 0; i < count; i++)
-      techHours.add(addHours(from, i).toISOString());
+      techHours.add(addHours(start, i).toISOString());
     const run = (stability?: 'NEUTRAL') =>
       runPoint(seedDeps, {
         resort,
@@ -123,7 +127,12 @@ export async function buildSeed(
       return await run();
     } catch (err) {
       if (!(err instanceof ModelDivergedError)) throw err;
-      return run('NEUTRAL');
+      try {
+        return await run('NEUTRAL');
+      } catch (err2) {
+        if (err2 instanceof ModelDivergedError) err2.startedAt = from;
+        throw err2;
+      }
     }
   };
 

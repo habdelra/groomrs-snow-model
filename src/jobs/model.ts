@@ -39,7 +39,7 @@ import {
   notModelledColumn,
 } from '../snowpack/column.ts';
 import { bareGroundSno } from '../snowpack/config.ts';
-import { buildSeed } from '../snowpack/seed.ts';
+import { buildSeed, type Seed } from '../snowpack/seed.ts';
 import {
   findGaps,
   joinRuns,
@@ -52,6 +52,7 @@ import {
 import type { OpenMeteoClient } from '../weather/open-meteo.ts';
 import {
   advanceManaged,
+  seedReport,
   type Checkpoint,
   type ManagedOutcome,
 } from './managed.ts';
@@ -179,25 +180,43 @@ export class SnowModel {
         baseDepthCm &&
         !(await this.#checkpointFromJob(job, resort, point, target, 'seed'))
       ) {
-        progress[point.id] = 'seeding';
-        await setProgress(job.id, progress);
-        const seed = await buildSeed(this.#runDeps(), {
-          resort,
-          point,
-          at: target,
-          depthCm: baseDepthCm,
-        });
-        await this.#saveCheckpoint(
-          job,
-          resort,
-          point,
-          'spinup',
-          seed.run.forcing[0] ? new Date(seed.run.forcing[0].time) : target,
-          target,
-          seed.run,
-          null,
-          { scenario: 'seed', inputsHash: null },
-        );
+        let seed: Seed | undefined;
+        try {
+          seed = await buildSeed(this.#runDeps(), {
+            resort,
+            point,
+            at: target,
+            depthCm: baseDepthCm,
+          });
+        } catch (err) {
+          if (!(err instanceof ModelDivergedError)) throw err;
+          // The seed's forcing is synthetic and the same on every attempt,
+          // so a retry would fail the same way. Record the failed run and
+          // leave this point's managed chain on its natural start
+          // (managed.seed null) rather than fail the whole initialize.
+          await this.#recordRun(
+            job,
+            resort,
+            point,
+            'spinup',
+            err.startedAt ?? target,
+            err.failedAt ?? target,
+            err.partial,
+            null,
+          );
+        }
+        if (seed)
+          await this.#saveCheckpoint(
+            job,
+            resort,
+            point,
+            'spinup',
+            seed.run.forcing[0] ? new Date(seed.run.forcing[0].time) : target,
+            target,
+            seed.run,
+            null,
+            { scenario: 'seed', inputsHash: null },
+          );
       }
       progress[point.id] = 'complete';
       await setProgress(job.id, progress);
@@ -461,6 +480,7 @@ export class SnowModel {
             column: notModelledColumn(managedFailure.line, null),
             naturalSnowDepthCm: natural.snowDepthCm,
             appliedFrom: (start?.validTime ?? target).toISOString(),
+            seed: start ? seedReport(start) : null,
             groomedNights: [],
             technicalSnow: [],
             baseDepth: [],

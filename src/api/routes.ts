@@ -18,6 +18,7 @@ import {
   createJob,
   getJob,
   IdempotencyConflict,
+  hasSeededLineage,
   type Job,
   type JobKind,
 } from '../jobs/queue.ts';
@@ -391,11 +392,15 @@ export async function registerRoutes(app: FastifyInstance, deps: ApiDeps) {
       if (typeof asOf === 'string')
         return problem(reply, 400, 'bad_request', asOf);
       const season = seasonFor(resort.hemisphere, asOf);
-      // Managed once the resort has observations for the season, unless the
-      // caller says otherwise. Resolved here so a retry does the same work.
+      // Managed once the resort has observations for the season, or its
+      // season was initialized with a reported base depth (a seed), unless
+      // the caller says otherwise. Resolved here so a retry does the same work.
       const scenario =
         parsed.data.scenario ??
-        ((await hasObservations(resort.id, season)) ? 'managed' : 'natural');
+        ((await hasObservations(resort.id, season)) ||
+        (await hasSeededLineage(resort.id, season, resort.configVersion))
+          ? 'managed'
+          : 'natural');
       return enqueue(
         reply,
         'refresh',

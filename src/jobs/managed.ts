@@ -419,13 +419,7 @@ export async function advanceManaged(
     machineSnowHours: tech,
     applied: {
       appliedFrom: t0.toISOString(),
-      seed:
-        start.seededFromCm !== undefined
-          ? {
-              reportedCm: start.seededFromCm,
-              depthCm: round1(start.snowDepthCm),
-            }
-          : null,
+      seed: seedReport(start),
       groomedNights,
       technicalSnow,
       baseDepth: resolutions.map((r) => ({
@@ -606,3 +600,13 @@ async function saveResolution(
 }
 
 export { TECH_MM_PER_STEP };
+
+// `managed.seed`: what the managed chain was seeded from, or null when it
+// starts from the natural spin-up.
+export function seedReport(
+  start: Checkpoint,
+): { reportedCm: number; depthCm: number } | null {
+  return start.seededFromCm !== undefined
+    ? { reportedCm: start.seededFromCm, depthCm: round1(start.snowDepthCm) }
+    : null;
+}

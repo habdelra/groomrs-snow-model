@@ -86,8 +86,8 @@ test('a seed searches whole machine-snow hours to the reported depth, apart from
   assert.equal(seed.reportedCm, 25);
   assert.equal(seed.run.met.at(-1)!.time, at.toISOString());
 
-  // The forcing is the synthetic cold, with machine snow on the first hours
-  // and the last SEED_SETTLE_HOURS left to settle.
+  // The forcing is the synthetic cold, with machine snow ending exactly
+  // SEED_SETTLE_HOURS before the seed time.
   const smet = await readFile(
     join(seed.run.runDir, 'input', 'MID.smet'),
     'utf8',
@@ -101,7 +101,7 @@ test('a seed searches whole machine-snow hours to the reported depth, apart from
   for (const r of rows)
     assert.equal(Number(r.trim().split(/\s+/)[ta]), SEED_AIR_TEMP_C + 273.15);
   const lastOn = new Date(`${on.at(-1)!.split(/\s+/)[0]}Z`).getTime();
-  assert.ok(at.getTime() - lastOn >= SEED_SETTLE_HOURS * 3_600_000);
+  assert.equal(at.getTime() - lastOn, SEED_SETTLE_HOURS * 3_600_000);
 });
 
 test('a seed adjusts its first guess by the depth an hour really adds', async () => {

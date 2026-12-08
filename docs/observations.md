@@ -20,7 +20,7 @@ The Boxel side of the same design is in `groomrs-design/groomrs-system-architect
 | Natural | Weather only. Unchanged from before observations existed.                                 |
 | Managed | Weather, plus observed grooming and machine snow. Starts from the season's spin-up state. |
 
-A refresh is managed when the resort has observations for the season, unless the request says `"scenario": "natural"`. A managed result still reports the natural depth beside the managed one, so the caller can say how much of the pack is made.
+A refresh is managed when the resort has observations for the season, or the season was initialized with a reported base depth (`baseDepthCm`), unless the request says `"scenario": "natural"`. A managed result still reports the natural depth beside the managed one, so the caller can say how much of the pack is made.
 
 **Managed snow outlasts natural snow.** Machine snow is laid deep and dense on the runs that open first, so at the end of a season (or after a warm spell early on) the managed column can still be there when the natural one has melted out. A result therefore reports two snow columns per point: `points[].column` for the natural snowpack and `points[].managed.column` for the managed one (see [`column`](api/result-document.md#column)). Each says `present`, `melted_out` or `not_modelled` on its own, against the same 5 cm threshold, and a column that melts through it is dropped to bare ground in that chain only. Whether open runs mean the season goes on is the caller's call.
 

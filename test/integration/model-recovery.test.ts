@@ -426,6 +426,12 @@ describe('model recovery with a fake SNOWPACK', () => {
       assert.equal(p.managed!.appliedFrom, '2026-01-10T00:00:00.000Z');
       assert.deepEqual(p.managed!.seed, { reportedCm: 25, depthCm: 23.8 });
     }
+    // With no observation yet, a seeded season still refreshes managed by
+    // default: the route asks hasSeededLineage.
+    assert.equal(
+      await queue.hasSeededLineage(r.id, '2025/26', r.configVersion),
+      true,
+    );
 
     // A season initialized without one starts from the spin-up.
     const plain = resort('recovery-no-seed');
@@ -438,5 +444,9 @@ describe('model recovery with a fake SNOWPACK', () => {
       'managed',
     );
     assert.equal(unseeded.doc!.points[0]!.managed!.seed, null);
+    assert.equal(
+      await queue.hasSeededLineage(plain.id, '2025/26', plain.configVersion),
+      false,
+    );
   });
 });

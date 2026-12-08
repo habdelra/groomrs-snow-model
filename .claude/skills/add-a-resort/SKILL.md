@@ -85,7 +85,7 @@ curl -s -XPOST localhost:8090/v1/resorts/<id>/seasons/<season>/initialize \
   -d '{"idempotencyKey":"<id>-<season>-onboard-seed","asOf":"<onboarding day>T12:00:00Z","baseDepthCm":<cm>}'
 ```
 
-The managed snowpack then starts from a seed of that depth at the start of the onboarding day (`managed.seed` in the result: `reportedCm` and the modelled `depthCm`, within about 1.5 cm). Also post the reading as a `base_depth` observation so it is on record. On the onboarding day itself the refresh lists it as `no_days_before`; the next day's refresh answers it with little or no change, since the seed already holds it.
+The managed snowpack then starts from a seed of that depth at the start of the onboarding day (`managed.seed` in the result: `reportedCm` and the modelled `depthCm`, within about 1.5 cm). Refreshes of a seeded season default to `managed` even before any observation (`hasSeededLineage` in `src/jobs/queue.ts`). Also post the reading as a `base_depth` observation so it is on record with its source. On the onboarding day itself the refresh lists it as `no_days_before`; the next day's refresh answers it with little or no change, since the seed already holds it.
 
 Don't initialize further back so the reading has days to "take": two weeks of real weather before onboarding melt or reshape what the resort reports, so the first forecast no longer starts from their number. Verify with a managed refresh that `managed.seed` is set and `state.snowDepthCm` is near the report at each point.
 

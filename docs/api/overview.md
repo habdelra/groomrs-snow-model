@@ -108,7 +108,7 @@ A third kind of call, **observations**, feeds the managed snowpack:
 
 1. **Send observations** ([`POST /v1/resorts/:id/observations`](endpoints.md#post-v1resortsidobservations)): grooming seen on webcams, snowmaking seen, the base depth the resort reports, and manual entries, including "nothing seen" records. The service stores them, with revisions when you amend one, and runs nothing. This call is synchronous.
 2. **Ask what it holds** ([`GET /v1/resorts/:id/observations/latest`](endpoints.md#get-v1resortsidobservationslatest)) before the next batch, and send only what is newer.
-3. **Refresh.** Once a resort has observations for a season, refreshes in that season are **managed** unless the request says `"scenario": "natural"`. A managed refresh applies every stored observation, day by day from the season's spin-up state, and forecasts from the result. Each point of a managed result carries a [`managed`](result-document.md#managed) block saying what was applied, with the natural depth beside the managed one.
+3. **Refresh.** Once a resort has observations for a season, or the season was initialized with its reported base depth (`baseDepthCm`), refreshes in that season are **managed** unless the request says `"scenario": "natural"`. A managed refresh applies every stored observation, day by day from the season's spin-up state, and forecasts from the result. Each point of a managed result carries a [`managed`](result-document.md#managed) block saying what was applied, with the natural depth beside the managed one.
 
 Observations dated before the season's spin-up state are stored but not applied. The concepts, and the rules that turn observations into grooming and machine snow, are in [Observations](../observations.md).
 
