@@ -16,7 +16,9 @@ import type { StoredObservation } from './store.ts';
 // as bare ground, and a day that fails on thin snow restarts from bare ground.
 // managed/4: only precipitation that could have been snow counts toward the
 // storm that reads a base-depth gap as weather error.
-export const MANAGED_RULES_VERSION = 'managed/4';
+// managed/5: base depth adds or takes back machine snow by how the report
+// changed since the previous reading, not by its gap to the model.
+export const MANAGED_RULES_VERSION = 'managed/5';
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -43,12 +45,25 @@ export const OBSERVED_SNOWMAKING_EVERY_NTH_HOUR = 4;
 
 // --- Base depth -------------------------------------------------------------
 //
-// Share of the gap between reported and modelled depth closed per reading. A
-// resort's figure is rough, so repeated readings close the gap over days.
-export const BASE_DEPTH_GAIN = 0.5;
-// Gaps smaller than this are left alone: a report in whole inches is no finer
-// than about 2.5 cm.
-export const BASE_DEPTH_TOLERANCE_CM = 5;
+// Machine snow is read from how the resort's figure changes, never from how
+// far it sits from the model. A resort measures its base where it chooses and
+// often leaves the figure unchanged for days, while the modelled pack settles;
+// and an unseeded chain starts from the weather alone, which can miss a
+// season's storms. Neither is snowmaking. So each reading is compared with
+// the one before it: machine snow is what the report rose by beyond what the
+// model rose by, and it is taken back when the report fell by more than the
+// model did.
+//
+// Changes up to this are left alone. A report in whole inches is no finer
+// than about 2.5 cm, and resorts round and update their figure loosely; a
+// night of guns on the measured run moves it by well over this.
+export const BASE_DEPTH_TOLERANCE_CM = 10;
+// A base this deep is established: resorts make snow to build a base, mostly
+// early in the season, and stop once it is there. From this depth a rise in
+// the report is not read as machine snow, and none is predicted ahead,
+// unless guns were seen. About three feet, the figure resorts call a solid
+// base; it is an assumption, not a fit.
+export const BASE_DEPTH_ESTABLISHED_CM = 90;
 // How far back machine snow may be placed to explain a reading.
 export const BASE_DEPTH_WINDOW_DAYS = 14;
 // A gap found within this many hours after this much precipitation (mm of
@@ -140,6 +155,56 @@ export function baseDepthWeatherError(args: {
   )
     return 'after_storm';
   return null;
+}
+
+// What one base-depth reading asks of the managed chain, measured against the
+// reading before it (`previous`: the figure it reported and the gap it left,
+// reported less modelled, once answered). A seed or reset counts as a reading
+// of the depth it was built to. With nothing before it, a reading only sets
+// the gap later readings are measured from.
+//
+// `changeCm` is the report's change less the model's since then (the growth
+// of the gap). Machine snow is added for it only when the report itself rose,
+// and never more than it rose by; it is taken back only when the report fell,
+// and never more than it fell by.
+export type BaseDepthChange =
+  | { action: 'none'; reason: 'within_tolerance'; changeCm: number | null }
+  | {
+      action: 'none';
+      reason:
+        'no_earlier_reading' | 'report_did_not_rise' | 'report_did_not_fall';
+      changeCm: number | null;
+    }
+  | { action: 'add' | 'remove'; wantCm: number; changeCm: number };
+export function baseDepthChange(
+  reportedCm: number,
+  modelledCm: number,
+  previous: { reportedCm: number; residualCm: number } | null,
+): BaseDepthChange {
+  const gap = reportedCm - modelledCm;
+  if (!previous)
+    return {
+      action: 'none',
+      reason:
+        Math.abs(gap) <= BASE_DEPTH_TOLERANCE_CM
+          ? 'within_tolerance'
+          : 'no_earlier_reading',
+      changeCm: null,
+    };
+  const changeCm = gap - previous.residualCm;
+  if (Math.abs(changeCm) <= BASE_DEPTH_TOLERANCE_CM)
+    return { action: 'none', reason: 'within_tolerance', changeCm };
+  const reportChange = reportedCm - previous.reportedCm;
+  if (changeCm > 0) {
+    const wantCm = Math.min(changeCm, reportChange);
+    return wantCm > BASE_DEPTH_TOLERANCE_CM
+      ? { action: 'add', wantCm, changeCm }
+      : { action: 'none', reason: 'report_did_not_rise', changeCm };
+  }
+  const wantCm = Math.min(-changeCm, -reportChange);
+  return wantCm > BASE_DEPTH_TOLERANCE_CM
+    ? { action: 'remove', wantCm, changeCm }
+    : { action: 'none', reason: 'report_did_not_fall', changeCm };
 }
 
 // Water (mm) that could have fallen as snow (see STORM_SNOW_MAX_AIR_TEMP_C)
@@ -561,7 +626,8 @@ export interface SnowmakingPrediction {
     | 'too_few_cold_hours'
     | 'seen_recently'
     | 'not_seen_recently'
-    | 'short_history';
+    | 'short_history'
+    | 'base_established';
   // The sighting that decided it, on a short history only.
   sighting: SnowmakingSighting | null;
 }
@@ -593,8 +659,13 @@ export function predictSnowmaking(opts: {
   // Where the managed chain starts; later than the lookback start means its
   // own record is short.
   historyFrom?: Date;
-  // The latest sighting (latestSnowmakingSighting), used on a short record.
+  // The latest sighting (latestSnowmakingSighting), used on a short record,
+  // and to override an established base when guns were seen.
   sighting?: SnowmakingSighting | null;
+  // How deep the base is at the start of the forecast: the deeper of the
+  // managed depth and the latest reported base depth. From
+  // BASE_DEPTH_ESTABLISHED_CM none is predicted unless guns were seen.
+  baseDepthCm?: number;
 }): SnowmakingPrediction {
   const from = opts.target.getTime() - SNOWMAKING_LOOKBACK_DAYS * DAY_MS;
   const recent = (iso: string) => {
@@ -622,6 +693,14 @@ export function predictSnowmaking(opts: {
     depthPerHourCm,
     sighting: null,
   };
+  // An established base needs no more machine snow, unless someone saw the
+  // guns running anyway.
+  if (
+    opts.baseDepthCm !== undefined &&
+    opts.baseDepthCm >= BASE_DEPTH_ESTABLISHED_CM &&
+    opts.sighting?.status !== 'observed'
+  )
+    return { ...base, utilisation: 0, reason: 'base_established' };
   const shortHistory =
     opts.historyFrom !== undefined && opts.historyFrom.getTime() > from;
   let utilisation: number;

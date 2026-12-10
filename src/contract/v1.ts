@@ -113,7 +113,7 @@ export const BaseDepthObservation = z
     measuredWhere: z.string().max(200).optional(),
     // Reset the managed snowpack to this depth: from this reading on, the
     // managed chain starts again from a seed of depthCm (like an initialize
-    // with baseDepthCm), instead of nudging toward it with machine snow.
+    // with baseDepthCm), instead of reading only its change as machine snow.
     reset: z.boolean().optional(),
   })
   .refine((o) => o.status !== 'reported' || o.depthCm !== undefined, {
@@ -251,6 +251,8 @@ export const ManagedPoint = z.object({
       // the latest snowmaking sighting decides: 'seen_recently' assumes a
       // typical share of cold, dry night hours; 'not_seen_recently' none;
       // 'short_history' none, with nothing seen either way.
+      // 'base_established': none, because the base is already as deep as
+      // resorts build it and no guns were seen.
       reason: z.enum([
         'not_requested',
         'recent_production',
@@ -259,6 +261,7 @@ export const ManagedPoint = z.object({
         'seen_recently',
         'not_seen_recently',
         'short_history',
+        'base_established',
       ]),
       // The sighting behind 'seen_recently' or 'not_seen_recently'; null
       // otherwise. Absent on results made before it was added.
@@ -305,9 +308,17 @@ export const ManagedPoint = z.object({
           'after_storm',
           'no_cold_hours',
           'no_machine_snow_to_take_back',
+          'no_earlier_reading',
+          'report_did_not_rise',
+          'report_did_not_fall',
+          'base_established',
         ])
         .nullable()
         .optional(),
+      // What the report changed by since the previous reading (or the seed
+      // or reset), less what the model changed by. Null on an unseeded
+      // chain's first reading. Absent on results made before it was added.
+      changeCm: z.number().describe('cm').nullable().optional(),
       note: z.string().nullable(),
     }),
   ),
