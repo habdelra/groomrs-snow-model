@@ -52,6 +52,7 @@ interface ManagedPoint {
     addedHours: number;
     removedHours: number;
     residualCm: number;
+    changeCm: number | null;
     readAs: string;
     readAsReason: string | null;
     note: string | null;
@@ -117,6 +118,7 @@ const KEY = {
   unknown: 'it/grooming/bm-summit/2026-02-03',
   snowmaking: 'it/snowmaking/bm-summit/2026-02-01',
   noDepth: 'it/base_depth/resort/2026-02-02',
+  firstDepth: 'it/base_depth/resort/2026-02-02-first',
   depth: 'it/base_depth/resort/2026-02-03',
   later: 'it/base_depth/resort/2026-02-04',
   lastNight: 'it/grooming/bm-summit/2026-02-05',
@@ -169,12 +171,14 @@ function startingSet() {
       source: 'resort-website',
     },
     {
-      // Far more than the natural snowpack holds: the gap is machine snow.
+      // A day later the figure has risen far beyond anything the weather
+      // explains: the rise is machine snow. Kept under the 90 cm at which a
+      // base is established, so the forecast still predicts snowmaking.
       kind: 'base_depth',
       key: KEY.depth,
       skiDay: '2026-02-03',
       status: 'reported',
-      depthCm: 120,
+      depthCm: 80,
       location: 'resort',
       validFrom: '2026-02-03T11:30:00Z',
       observedAt: '2026-02-03T12:00:00Z',
@@ -198,6 +202,20 @@ function startingSet() {
       location: 'resort',
       validFrom: '2026-02-04T11:30:00Z',
       observedAt: '2026-02-04T12:00:00Z',
+      source: 'resort-website',
+    },
+    {
+      // The chain is not seeded, so its first reading only sets the gap the
+      // next is measured from, whatever that gap is. (Last in the set, so the
+      // indexes the validation test uses stay put.)
+      kind: 'base_depth',
+      key: KEY.firstDepth,
+      skiDay: '2026-02-02',
+      status: 'reported',
+      depthCm: 20,
+      location: 'resort',
+      validFrom: '2026-02-02T12:00:00Z',
+      observedAt: '2026-02-02T12:30:00Z',
       source: 'resort-website',
     },
   ];
@@ -304,9 +322,9 @@ describe('observations and the managed snowpack', () => {
     });
     assert.equal(stored.status, 201);
     first = stored.body;
-    assert.equal(first.results.length, 7);
+    assert.equal(first.results.length, 8);
     const { accepted, amended, unchanged } = first.counts;
-    assert.equal(accepted + amended + unchanged, 7);
+    assert.equal(accepted + amended + unchanged, 8);
     assert.equal(first.through, '2026-02-05T00:00:00.000Z');
 
     const rows = async () =>
@@ -331,7 +349,7 @@ describe('observations and the managed snowpack', () => {
       body: { ...batch, idempotencyKey: `it-${RUN_NONCE}-obs-resend` },
     });
     assert.equal(resent.status, 201);
-    assert.equal(resent.body.counts.unchanged, 7);
+    assert.equal(resent.body.counts.unchanged, 8);
     assert.equal(resent.body.earliestAffected, null);
     assert.equal(await rows(), before);
 
@@ -403,18 +421,30 @@ describe('observations and the managed snowpack', () => {
         const reading = m.baseDepth.find((b) => b.observationKey === KEY.depth);
         assert.ok(reading, `${p.id} answered the base-depth reading`);
         assert.equal(reading.comparedAt, '2026-02-04T00:00:00.000Z');
-        assert.equal(reading.reportedCm, 120);
-        assert.ok(reading.modelledBeforeCm < 120);
+        assert.equal(reading.reportedCm, 80);
+        assert.ok(reading.modelledBeforeCm < 80);
         assert.ok(reading.addedHours > 0, 'machine snow was added');
         assert.equal(reading.readAs, 'machine_snow');
         assert.equal(reading.readAsReason, null);
         assert.equal(reading.removedHours, 0);
         assert.ok(reading.modelledAfterCm > reading.modelledBeforeCm + 5);
-        // A share of the gap is closed, never the whole of it at once.
-        assert.ok(reading.modelledAfterCm < 120);
+        // The aim is the whole rise, but its hours can only go on the one day
+        // since the first reading, at most 14 of them, so it lands short.
+        assert.ok(reading.modelledAfterCm < 80);
         assert.ok(
-          Math.abs(reading.residualCm - (120 - reading.modelledAfterCm)) < 0.2,
+          Math.abs(reading.residualCm - (80 - reading.modelledAfterCm)) < 0.2,
         );
+        // What it rose by since the first reading, beyond the model's change.
+        assert.ok(reading.changeCm! > 10);
+        // The first reading added nothing: it only set the starting gap.
+        const firstReading = m.baseDepth.find(
+          (b) => b.observationKey === KEY.firstDepth,
+        );
+        assert.ok(firstReading, `${p.id} answered the first reading`);
+        assert.equal(firstReading.addedHours, 0);
+        assert.equal(firstReading.removedHours, 0);
+        assert.equal(firstReading.changeCm, null);
+        assert.notEqual(firstReading.readAs, 'machine_snow');
         // Every reading with a depth was answered.
         assert.deepEqual(m.unappliedBaseDepth, []);
         // The report with no depth on it asked for nothing.
@@ -748,8 +778,15 @@ describe('observations and the managed snowpack', () => {
         assert.ok(reading.modelledAfterCm < reading.modelledBeforeCm);
         const earlier = before.points.find((q) => q.id === p.id)!;
         assert.ok(p.state.snowDepthCm < earlier.state.snowDepthCm);
-        // The pack never goes below what the weather alone left.
-        assert.ok(p.state.snowDepthCm >= p.managed!.naturalSnowDepthCm - 0.5);
+        // The report fell by far more than the model did. What is taken back
+        // is bounded by how far the report fell, never by what was added.
+        assert.ok(reading.changeCm! < -10);
+        // Only machine snow is removed, so an ungroomed pack never goes below
+        // what the weather alone left. A groomed one can: grooming compacts
+        // the managed pack only, and taking all the machine snow back exposes
+        // that.
+        if (!p.managed!.groomedNights.length)
+          assert.ok(p.state.snowDepthCm >= p.managed!.naturalSnowDepthCm - 0.5);
       }
     },
   );

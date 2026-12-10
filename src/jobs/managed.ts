@@ -3,9 +3,11 @@ import { readFile } from 'node:fs/promises';
 import type { ManagedPoint } from '../contract/v1.ts';
 import { withClient } from '../db.ts';
 import {
-  BASE_DEPTH_GAIN,
-  BASE_DEPTH_TOLERANCE_CM,
   BASE_DEPTH_WINDOW_DAYS,
+  baseDepthChange,
+  baseEstablished,
+  type BaseDepthReference,
+  nextBaseDepthReference,
   chainHash,
   chainSeed,
   chooseHoursToAdd,
@@ -17,6 +19,7 @@ import {
   type SnowmakingSeason,
   observedTechHours,
   sightedHours,
+  SNOWMAKING_LOOKBACK_DAYS,
   snowmakingHours,
   TECH_CM_PER_HOUR_GUESS,
   TECH_MM_PER_STEP,
@@ -106,6 +109,7 @@ interface Resolution {
   addHours: string[];
   removeHours: string[];
   residualCm: number;
+  changeCm: number | null;
   readAs: ManagedPoint['baseDepth'][number]['readAs'];
   readAsReason: ManagedPoint['baseDepth'][number]['readAsReason'];
   note: string | null;
@@ -387,6 +391,15 @@ export async function advanceManaged(
 
   const resolutions: Resolution[] = [];
   const fromBaseDepth = new Set<string>();
+  // The reading each change is measured from (see nextBaseDepthReference):
+  // the figure it reported and the gap it left once answered, and when it was
+  // compared. A seed or reset is a reading of the depth it was built to, at
+  // the chain's start; an unseeded chain has none until its first reading.
+  const seededCm = start.resetFrom?.reportedCm ?? start.seededFromCm;
+  let previous: BaseDepthReference | null =
+    seededCm === undefined
+      ? null
+      : { reportedCm: seededCm, residualCm: seededCm - start.snowDepthCm };
   let previousCompare: Date | null = null;
   for (const { obs, compareAt } of readings) {
     const reportedCm = (obs.payload as { depthCm: number }).depthCm;
@@ -401,9 +414,8 @@ export async function advanceManaged(
       ),
       to: compareAt,
     };
-    previousCompare = compareAt;
-    // Snow is only added after the previous reading, which has already been
-    // answered. Taking snow back may reach machine snow an earlier reading
+    // Snow is only added after the reading this one is measured from, which
+    // has already been answered. Taking snow back may reach machine snow an earlier reading
     // asked for: a later, lower figure is the better evidence.
     const removalWindow = {
       from: new Date(
@@ -416,18 +428,21 @@ export async function advanceManaged(
     };
 
     const before = await stateAt(dayCount, tech);
-    // A gap above the model reads as machine snow only when snowmaking is
-    // plausible on the reading's own day (see baseDepthWeatherError).
-    const noMachineSnow = baseDepthWeatherError({
-      readingAt: obs.validFrom,
-      compareAt,
-      season,
-      timeZone: tz,
-      weather,
-    });
+    // A rise reads as machine snow only when snowmaking is plausible on the
+    // reading's own day (see baseDepthWeatherError), and not once the base is
+    // established, unless guns were seen in the window.
+    const established = baseEstablished(previous, sighted, window);
+    const noMachineSnow =
+      baseDepthWeatherError({
+        readingAt: obs.validFrom,
+        compareAt,
+        season,
+        timeZone: tz,
+        weather,
+      }) ?? (established ? 'base_established' : null);
     const basisHash = createHash('sha256')
       .update(
-        `${before.hash}|${obs.id}|${JSON.stringify(season ?? null)}|${noMachineSnow ?? ''}`,
+        `${before.hash}|${obs.id}|${JSON.stringify(season ?? null)}|${noMachineSnow ?? ''}|${JSON.stringify(previous)}|${window.from.toISOString()}`,
       )
       .digest('hex')
       .slice(0, 24);
@@ -445,6 +460,7 @@ export async function advanceManaged(
         window,
         removalWindow,
         modelledBeforeCm: before.checkpoint.snowDepthCm,
+        previous,
         tech,
         cold: seasonCold,
         noMachineSnow,
@@ -467,6 +483,13 @@ export async function advanceManaged(
     }
     for (const h of resolution.removeHours) tech.delete(h);
     resolutions.push(resolution);
+    const next = nextBaseDepthReference(previous, {
+      reportedCm,
+      residualCm: resolution.residualCm,
+      readAs: resolution.readAs,
+    });
+    if (next !== previous) previousCompare = compareAt;
+    previous = next;
   }
 
   const final = await stateAt(days, tech);
@@ -518,6 +541,7 @@ export async function advanceManaged(
         addedHours: r.addHours.length,
         removedHours: r.removeHours.length,
         residualCm: r.residualCm,
+        changeCm: r.changeCm ?? null,
         readAs: r.readAs,
         readAsReason: r.readAsReason,
         note: r.note,
@@ -527,12 +551,13 @@ export async function advanceManaged(
   };
 }
 
-// Works out the machine snow that answers one base-depth reading. The gap
-// between the resort's figure and the model is read as machine snow the model
-// has not accounted for (or has over-counted). A share of it is closed by
-// adding or removing whole hours of machine snow in the window before the
-// reading; the run is repeated with a better count until the depth lands
-// close to the aim. Whatever gap is left is reported, never forced in.
+// Works out the machine snow that answers one base-depth reading. What the
+// report changed by since the previous reading, beyond what the model changed
+// by, is read as machine snow the model has not accounted for, or has
+// over-counted (see baseDepthChange). Whole hours of machine snow are added
+// or removed in the window before the reading; the run is repeated with a
+// better count until the depth lands close to the aim. Whatever is left is
+// reported, never forced in.
 async function resolve(a: {
   obsKey: string;
   reportedCm: number;
@@ -540,14 +565,18 @@ async function resolve(a: {
   window: { from: Date; to: Date };
   removalWindow: { from: Date; to: Date };
   modelledBeforeCm: number;
+  // The reading this one is measured from, or null on an unseeded chain's
+  // first.
+  previous: BaseDepthReference | null;
   tech: Set<string>;
   cold: Map<string, number>;
   sighted: Set<string>;
-  // Set when a gap above the model must not be read as machine snow.
+  // Set when a rise must not be read as machine snow.
   noMachineSnow: WeatherErrorReason | null;
   depthWith: (hours: Set<string>) => Promise<number>;
 }): Promise<Resolution> {
   const gap = a.reportedCm - a.modelledBeforeCm;
+  const change = baseDepthChange(a.reportedCm, a.modelledBeforeCm, a.previous);
   const base: Resolution = {
     observationKey: a.obsKey,
     comparedAt: a.compareAt.toISOString(),
@@ -557,14 +586,23 @@ async function resolve(a: {
     addHours: [],
     removeHours: [],
     residualCm: round1(gap),
+    changeCm: change.changeCm === null ? null : round1(change.changeCm),
     readAs: 'within_tolerance',
     readAsReason: null,
     note: null,
   };
-  if (Math.abs(gap) <= BASE_DEPTH_TOLERANCE_CM) return base;
+  if (change.action === 'none')
+    return change.reason === 'within_tolerance'
+      ? base
+      : {
+          ...base,
+          readAs: 'weather_error',
+          readAsReason: change.reason,
+          note: WEATHER_ERROR_NOTES[change.reason],
+        };
 
-  const want = BASE_DEPTH_GAIN * gap;
-  const adding = want > 0;
+  const adding = change.action === 'add';
+  const want = adding ? change.wantCm : -change.wantCm;
   if (adding && a.noMachineSnow)
     return {
       ...base,
@@ -640,6 +678,14 @@ const WEATHER_ERROR_NOTES: Record<WeatherErrorReason, string> = {
   after_storm:
     'a storm just before the reading may have been under-called, so the gap is left as a weather error',
   no_cold_hours: 'no hours cold enough to make snow in the window',
+  no_earlier_reading:
+    'the first reading on a chain not seeded from a base depth only sets the gap later readings are measured from',
+  report_did_not_rise:
+    'the report did not rise by more than the tolerance, so a model that settled or melted below it is not machine snow',
+  report_did_not_fall:
+    'the report did not fall by more than the tolerance, so a model that rose above it keeps its machine snow',
+  base_established:
+    'the base was already established, so a rise with no guns seen is left as a weather error',
   no_machine_snow_to_take_back: 'no machine snow in the window to take back',
 };
 
@@ -687,6 +733,21 @@ async function saveResolution(
 }
 
 export { TECH_MM_PER_STEP };
+
+// How deep a point's base is at `target`, for the established-base rule of
+// predictSnowmaking: the deeper of the managed depth and the latest reported
+// base depth in the snowmaking lookback. An unseeded chain can sit far below
+// the resort's figure, so the report counts too.
+export function establishedDepthCm(
+  outcome: ManagedOutcome,
+  target: Date,
+): number {
+  const from = target.getTime() - SNOWMAKING_LOOKBACK_DAYS * DAY_MS;
+  const latest = outcome.applied.baseDepth
+    .filter((b) => Date.parse(b.comparedAt) >= from)
+    .at(-1);
+  return Math.max(outcome.checkpoint.snowDepthCm, latest?.reportedCm ?? 0);
+}
 
 // `managed.seed`: what the managed chain was seeded from, or null when it
 // starts from the natural spin-up.

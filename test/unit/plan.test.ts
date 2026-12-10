@@ -3,6 +3,11 @@ import { test } from 'node:test';
 import { RefreshRequest, type Observation } from '../../src/contract/v1.ts';
 import {
   appliesToPoint,
+  baseDepthChange,
+  baseEstablished,
+  BASE_DEPTH_ESTABLISHED_CM,
+  BASE_DEPTH_TOLERANCE_CM,
+  nextBaseDepthReference,
   chainHash,
   chainSeed,
   chooseHoursToAdd,
@@ -1051,4 +1056,141 @@ test('the latest yes-or-no snowmaking sighting for the point counts, from 48 hou
     latest([snowmakingSeen('observed', '2026-01-17T00:00:00Z')]),
     null,
   );
+});
+
+test('base depth is read by how the report changed, not by its gap to the model', () => {
+  const T = BASE_DEPTH_TOLERANCE_CM;
+  // An unseeded chain's first reading only sets the gap: Mammoth reported
+  // 91 cm against a modelled 28 cm on its first day, all of it natural snow
+  // the weather under-called.
+  assert.deepEqual(baseDepthChange(91, 28.4, null), {
+    action: 'none',
+    reason: 'no_earlier_reading',
+    changeCm: null,
+  });
+  const close = baseDepthChange(91, 91 - T, null);
+  assert.equal(close.action === 'none' && close.reason, 'within_tolerance');
+  // The same figure again while the model settles: not machine snow, however
+  // far the gap has grown.
+  const prev = { reportedCm: 91, residualCm: 63 };
+  const flat = baseDepthChange(91, 15, prev);
+  assert.equal(flat.action === 'none' && flat.reason, 'report_did_not_rise');
+  // A rise beyond the model's is machine snow, never more than the report
+  // rose by.
+  const rose = baseDepthChange(120, 28, prev);
+  assert.equal(rose.action === 'add' && rose.wantCm, 29);
+  const settled = baseDepthChange(105, 20, prev);
+  assert.equal(settled.action === 'add' && settled.wantCm, 14);
+  // A rise inside the tolerance is left alone.
+  const small = baseDepthChange(91 + T, 28, prev);
+  assert.equal(small.action === 'none' && small.reason, 'within_tolerance');
+  // A fall beyond the model's takes machine snow back, never more than the
+  // report fell by.
+  const fell = baseDepthChange(60, 28, prev);
+  assert.equal(fell.action === 'remove' && fell.wantCm, 31);
+  // A model that rose (a storm the resort doesn't show) keeps its machine
+  // snow.
+  const stormy = baseDepthChange(91, 50, prev);
+  assert.equal(
+    stormy.action === 'none' && stormy.reason,
+    'report_did_not_fall',
+  );
+  // A seed counts as a reading of the depth it was built to.
+  const seeded = baseDepthChange(60, 38, { reportedCm: 40, residualCm: 1 });
+  assert.equal(seeded.action, 'add');
+});
+
+test('a change within the tolerance keeps the reference, so small rises add up', () => {
+  // Blue Mountain's February reports: 61, then 66, then 76.
+  let ref = nextBaseDepthReference(null, {
+    reportedCm: 61,
+    residualCm: 38,
+    readAs: 'within_tolerance',
+  });
+  // The first reading always becomes the reference, even within tolerance.
+  assert.deepEqual(ref, { reportedCm: 61, residualCm: 38 });
+  // +5 cm is within the tolerance: the reference stays at 61.
+  const step = baseDepthChange(66, 27, ref);
+  assert.equal(step.action === 'none' && step.reason, 'within_tolerance');
+  ref = nextBaseDepthReference(ref, {
+    reportedCm: 66,
+    residualCm: 39,
+    readAs: 'within_tolerance',
+  });
+  assert.deepEqual(ref, { reportedCm: 61, residualCm: 38 });
+  // The next +10 cm is measured from 61: 15 cm, past the tolerance.
+  const rose = baseDepthChange(76, 26, ref);
+  assert.equal(rose.action === 'add' && rose.wantCm, 12);
+  // Anything read moves the reference.
+  for (const readAs of ['machine_snow', 'weather_error'])
+    assert.deepEqual(
+      nextBaseDepthReference(ref, { reportedCm: 76, residualCm: 40, readAs }),
+      { reportedCm: 76, residualCm: 40 },
+    );
+});
+
+test('a base is established from 90 cm, unless guns were seen in the window', () => {
+  const window = {
+    from: new Date('2026-01-10T00:00:00Z'),
+    to: new Date('2026-01-11T00:00:00Z'),
+  };
+  const at = (cm: number) => ({ reportedCm: cm, residualCm: 0 });
+  assert.equal(baseEstablished(null, [], window), false);
+  assert.equal(
+    baseEstablished(at(BASE_DEPTH_ESTABLISHED_CM - 1), [], window),
+    false,
+  );
+  assert.equal(
+    baseEstablished(at(BASE_DEPTH_ESTABLISHED_CM), [], window),
+    true,
+  );
+  // A sighted hour just inside the window overrides it; one just outside
+  // (the window's end is exclusive) doesn't.
+  assert.equal(
+    baseEstablished(at(120), ['2026-01-10T00:00:00.000Z'], window),
+    false,
+  );
+  assert.equal(
+    baseEstablished(at(120), ['2026-01-11T00:00:00.000Z'], window),
+    true,
+  );
+  assert.equal(
+    baseEstablished(at(120), ['2026-01-09T23:00:00.000Z'], window),
+    true,
+  );
+});
+
+test('an established base gets no snowmaking ahead unless guns were seen', () => {
+  const target = new Date('2026-01-16T00:00:00Z');
+  const pastCold = coldHours('2026-01-13T00:00:00.000Z', 40);
+  const opts = {
+    target,
+    pastCold,
+    pastMachineSnow: new Set([...pastCold.keys()].slice(0, 10)),
+    futureCold: coldHours('2026-01-16T18:00:00.000Z', 8),
+    timeZone: 'UTC',
+  };
+  assert.equal(
+    predictSnowmaking({ ...opts, baseDepthCm: BASE_DEPTH_ESTABLISHED_CM - 1 })
+      .reason,
+    'recent_production',
+  );
+  const deep = predictSnowmaking({
+    ...opts,
+    baseDepthCm: BASE_DEPTH_ESTABLISHED_CM,
+  });
+  assert.equal(deep.reason, 'base_established');
+  assert.deepEqual(deep.hours, []);
+  assert.equal(deep.utilisation, 0);
+  const seen = predictSnowmaking({
+    ...opts,
+    baseDepthCm: 150,
+    sighting: {
+      observationKey: 'k',
+      status: 'observed',
+      validFrom: '2026-01-15T22:00:00.000Z',
+    },
+  });
+  assert.notEqual(seen.reason, 'base_established');
+  assert.ok(seen.hours.length > 0);
 });

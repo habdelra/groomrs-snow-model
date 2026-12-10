@@ -190,7 +190,7 @@ Postgres tables (`migrations/`):
 Boxel sends what it observed; the service stores it and applies it in the managed snowpack. [`docs/observations.md`](docs/observations.md) has the full description.
 
 - **Grooming** is applied on the nights it was seen. SNOWPACK only has a fixed nightly schedule, so the managed chain runs the past one day per SNOWPACK run and sets the switch per day.
-- **Base depth** is never copied in. The gap between the resort's figure and the model is read as machine snow, and half of it is closed per reading by adding (or removing) hours of machine snow on hours cold enough to make it.
+- **Base depth** is never copied in. Machine snow is read from how the resort's figure changes: a rise between readings beyond what the model explains is answered with hours of machine snow on hours cold enough to make it, and a fall takes machine snow back. A figure that sits still, or sits far from an unseeded model, adds nothing.
 - **Snowmaking sightings** sharpen where that machine snow goes. They never say how much was made.
 - **An amendment to a past day** re-runs from that day. Each saved managed state carries a hash of its inputs, so states built from superseded observations are simply not reused.
 

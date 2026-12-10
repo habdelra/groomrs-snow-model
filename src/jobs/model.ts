@@ -53,6 +53,7 @@ import {
 import type { OpenMeteoClient } from '../weather/open-meteo.ts';
 import {
   advanceManaged,
+  establishedDepthCm,
   seedReport,
   type Checkpoint,
   type ManagedOutcome,
@@ -394,6 +395,7 @@ export class SnowModel {
               machineSnowDepthCm:
                 outcome.checkpoint.snowDepthCm - natural.snowDepthCm,
               historyFrom: new Date(outcome.applied.appliedFrom),
+              baseDepthCm: establishedDepthCm(outcome, target),
               sighting: latestSnowmakingSighting(
                 resort,
                 point,
