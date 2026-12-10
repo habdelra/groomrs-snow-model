@@ -428,7 +428,8 @@ describe('observations and the managed snowpack', () => {
         assert.equal(reading.readAsReason, null);
         assert.equal(reading.removedHours, 0);
         assert.ok(reading.modelledAfterCm > reading.modelledBeforeCm + 5);
-        // A share of the gap is closed, never the whole of it at once.
+        // The aim is the whole rise, but its hours can only go on the one day
+        // since the first reading, at most 14 of them, so it lands short.
         assert.ok(reading.modelledAfterCm < 80);
         assert.ok(
           Math.abs(reading.residualCm - (80 - reading.modelledAfterCm)) < 0.2,
@@ -777,12 +778,13 @@ describe('observations and the managed snowpack', () => {
         assert.ok(reading.modelledAfterCm < reading.modelledBeforeCm);
         const earlier = before.points.find((q) => q.id === p.id)!;
         assert.ok(p.state.snowDepthCm < earlier.state.snowDepthCm);
-        // A report that fell by as much as it rose takes it all back, never
-        // more than the change: no more is removed than was added.
+        // The report fell by far more than the model did. What is taken back
+        // is bounded by how far the report fell, never by what was added.
         assert.ok(reading.changeCm! < -10);
         // Only machine snow is removed, so an ungroomed pack never goes below
         // what the weather alone left. A groomed one can: grooming compacts
-        // the managed pack only, which leftover machine snow used to hide.
+        // the managed pack only, and taking all the machine snow back exposes
+        // that.
         if (!p.managed!.groomedNights.length)
           assert.ok(p.state.snowDepthCm >= p.managed!.naturalSnowDepthCm - 0.5);
       }

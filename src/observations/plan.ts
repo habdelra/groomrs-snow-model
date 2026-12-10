@@ -207,6 +207,41 @@ export function baseDepthChange(
     : { action: 'none', reason: 'report_did_not_fall', changeCm };
 }
 
+// The reading the next one is measured from, once `answered` (its figure and
+// the gap it left) has been read. A change within the tolerance keeps the
+// earlier reference, so a base built a few centimetres at a time adds up
+// until it passes the tolerance instead of slipping under it at every step.
+// Anything else moves the reference to this reading.
+export interface BaseDepthReference {
+  reportedCm: number;
+  residualCm: number;
+}
+export function nextBaseDepthReference(
+  previous: BaseDepthReference | null,
+  answered: BaseDepthReference & { readAs: string | undefined },
+): BaseDepthReference {
+  if (previous && answered.readAs === 'within_tolerance') return previous;
+  return { reportedCm: answered.reportedCm, residualCm: answered.residualCm };
+}
+
+// Whether a base is established when a reading is read: the reference it is
+// measured from reported at least BASE_DEPTH_ESTABLISHED_CM, and no guns were
+// seen (a sighted hour) in its window [from, to). A rise is then not read as
+// machine snow.
+export function baseEstablished(
+  previous: BaseDepthReference | null,
+  sighted: Iterable<string>,
+  window: { from: Date; to: Date },
+): boolean {
+  if (!previous || previous.reportedCm < BASE_DEPTH_ESTABLISHED_CM)
+    return false;
+  for (const h of sighted) {
+    const t = Date.parse(h);
+    if (t >= window.from.getTime() && t < window.to.getTime()) return false;
+  }
+  return true;
+}
+
 // Water (mm) that could have fallen as snow (see STORM_SNOW_MAX_AIR_TEMP_C)
 // in the STORM_LOOKBACK_HOURS before an instant. An hour with no temperature
 // counts in full.

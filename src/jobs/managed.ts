@@ -3,9 +3,11 @@ import { readFile } from 'node:fs/promises';
 import type { ManagedPoint } from '../contract/v1.ts';
 import { withClient } from '../db.ts';
 import {
-  BASE_DEPTH_ESTABLISHED_CM,
   BASE_DEPTH_WINDOW_DAYS,
   baseDepthChange,
+  baseEstablished,
+  type BaseDepthReference,
+  nextBaseDepthReference,
   chainHash,
   chainSeed,
   chooseHoursToAdd,
@@ -389,15 +391,16 @@ export async function advanceManaged(
 
   const resolutions: Resolution[] = [];
   const fromBaseDepth = new Set<string>();
-  let previousCompare: Date | null = null;
-  // The reading each change is measured from: the figure it reported and the
-  // gap it left once answered. A seed or reset is a reading of the depth it
-  // was built to; an unseeded chain has none until its first reading.
+  // The reading each change is measured from (see nextBaseDepthReference):
+  // the figure it reported and the gap it left once answered, and when it was
+  // compared. A seed or reset is a reading of the depth it was built to, at
+  // the chain's start; an unseeded chain has none until its first reading.
   const seededCm = start.resetFrom?.reportedCm ?? start.seededFromCm;
-  let previous: { reportedCm: number; residualCm: number } | null =
+  let previous: BaseDepthReference | null =
     seededCm === undefined
       ? null
       : { reportedCm: seededCm, residualCm: seededCm - start.snowDepthCm };
+  let previousCompare: Date | null = null;
   for (const { obs, compareAt } of readings) {
     const reportedCm = (obs.payload as { depthCm: number }).depthCm;
     const dayCount = Math.round((compareAt.getTime() - t0.getTime()) / DAY_MS);
@@ -411,9 +414,8 @@ export async function advanceManaged(
       ),
       to: compareAt,
     };
-    previousCompare = compareAt;
-    // Snow is only added after the previous reading, which has already been
-    // answered. Taking snow back may reach machine snow an earlier reading
+    // Snow is only added after the reading this one is measured from, which
+    // has already been answered. Taking snow back may reach machine snow an earlier reading
     // asked for: a later, lower figure is the better evidence.
     const removalWindow = {
       from: new Date(
@@ -429,13 +431,7 @@ export async function advanceManaged(
     // A rise reads as machine snow only when snowmaking is plausible on the
     // reading's own day (see baseDepthWeatherError), and not once the base is
     // established, unless guns were seen in the window.
-    const established =
-      previous !== null &&
-      previous.reportedCm >= BASE_DEPTH_ESTABLISHED_CM &&
-      ![...sighted].some((h) => {
-        const t = Date.parse(h);
-        return t >= window.from.getTime() && t < window.to.getTime();
-      });
+    const established = baseEstablished(previous, sighted, window);
     const noMachineSnow =
       baseDepthWeatherError({
         readingAt: obs.validFrom,
@@ -446,7 +442,7 @@ export async function advanceManaged(
       }) ?? (established ? 'base_established' : null);
     const basisHash = createHash('sha256')
       .update(
-        `${before.hash}|${obs.id}|${JSON.stringify(season ?? null)}|${noMachineSnow ?? ''}|${JSON.stringify(previous)}`,
+        `${before.hash}|${obs.id}|${JSON.stringify(season ?? null)}|${noMachineSnow ?? ''}|${JSON.stringify(previous)}|${window.from.toISOString()}`,
       )
       .digest('hex')
       .slice(0, 24);
@@ -487,7 +483,13 @@ export async function advanceManaged(
     }
     for (const h of resolution.removeHours) tech.delete(h);
     resolutions.push(resolution);
-    previous = { reportedCm, residualCm: resolution.residualCm };
+    const next = nextBaseDepthReference(previous, {
+      reportedCm,
+      residualCm: resolution.residualCm,
+      readAs: resolution.readAs,
+    });
+    if (next !== previous) previousCompare = compareAt;
+    previous = next;
   }
 
   const final = await stateAt(days, tech);
@@ -563,8 +565,9 @@ async function resolve(a: {
   window: { from: Date; to: Date };
   removalWindow: { from: Date; to: Date };
   modelledBeforeCm: number;
-  // The reading before this one, or null on an unseeded chain's first.
-  previous: { reportedCm: number; residualCm: number } | null;
+  // The reading this one is measured from, or null on an unseeded chain's
+  // first.
+  previous: BaseDepthReference | null;
   tech: Set<string>;
   cold: Map<string, number>;
   sighted: Set<string>;

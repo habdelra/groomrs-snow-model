@@ -91,7 +91,7 @@ Note the different separator: URLs use a hyphen (`2025-26`), while response bodi
 
 ### Versioning
 
-Paths are prefixed `/v1`, and result documents carry `"schemaVersion": "groomrs-snow-model/v1"`. Within v1, fields may be **added** but are never renamed, removed or changed in unit or meaning; any such change ships as v2. Clients should ignore fields they don't recognise.
+Paths are prefixed `/v1`, and result documents carry `"schemaVersion": "groomrs-snow-model/v1"`. Within v1, fields may be **added** but are never renamed, removed or changed in unit or meaning; any such change ships as v2. Clients should ignore fields they don't recognise. String enums (a `reason`, `readAs`, `readAsReason` or `status`) may also gain values within v1: treat an unknown value as opaque, never as an error.
 
 ## How the model works, from a client's point of view
 
@@ -167,13 +167,13 @@ curl -s -XPOST -H "$AUTH" $BASE/v1/resorts/blue-mountain-pa/observations \
 curl -s -XPOST -H "$AUTH" $BASE/v1/resorts/blue-mountain-pa/refresh \
   -H 'content-type: application/json' \
   -d '{"idempotencyKey":"docs/refresh/blue-mountain-pa/2026-02-20/managed","asOf":"2026-02-20T06:00:00Z","horizonHours":48,"snowmakingForecast":"predicted"}'
-# → 202 {"jobId":"3eb2ecd0-…",…}
+# → 202 {"jobId":"b188223d-…",…}
 
 # 4. Poll, then fetch the result.
-curl -s -H "$AUTH" $BASE/v1/jobs/3eb2ecd0-…
-# → {"status":"complete","resultId":"42d0d4c8-…",…}
-curl -s -H "$AUTH" "$BASE/v1/results/42d0d4c8-…?profileDepthCm=20"
-# → {"scenario":"managed","provenance":{…,"observationsThrough":"2026-02-21T15:00:00.000Z","managedRulesVersion":"managed/1"},"points":[{…,"managed":{…}}],…}
+curl -s -H "$AUTH" $BASE/v1/jobs/b188223d-…
+# → {"status":"complete","resultId":"a3ed6917-…",…}
+curl -s -H "$AUTH" "$BASE/v1/results/a3ed6917-…?profileDepthCm=20"
+# → {"scenario":"managed","provenance":{…,"observationsThrough":"2026-02-21T00:00:00.000Z","managedRulesVersion":"managed/5"},"points":[{…,"managed":{…}}],…}
 ```
 
 Observations sent after a refresh job was created don't reach it, and a retry with the same key returns the same job. Refresh with a new key to apply them (see [Idempotency](jobs.md#idempotency)).

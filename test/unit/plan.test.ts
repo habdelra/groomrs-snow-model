@@ -4,8 +4,10 @@ import { RefreshRequest, type Observation } from '../../src/contract/v1.ts';
 import {
   appliesToPoint,
   baseDepthChange,
+  baseEstablished,
   BASE_DEPTH_ESTABLISHED_CM,
   BASE_DEPTH_TOLERANCE_CM,
+  nextBaseDepthReference,
   chainHash,
   chainSeed,
   chooseHoursToAdd,
@@ -1096,6 +1098,66 @@ test('base depth is read by how the report changed, not by its gap to the model'
   // A seed counts as a reading of the depth it was built to.
   const seeded = baseDepthChange(60, 38, { reportedCm: 40, residualCm: 1 });
   assert.equal(seeded.action, 'add');
+});
+
+test('a change within the tolerance keeps the reference, so small rises add up', () => {
+  // Blue Mountain's February reports: 61, then 66, then 76.
+  let ref = nextBaseDepthReference(null, {
+    reportedCm: 61,
+    residualCm: 38,
+    readAs: 'within_tolerance',
+  });
+  // The first reading always becomes the reference, even within tolerance.
+  assert.deepEqual(ref, { reportedCm: 61, residualCm: 38 });
+  // +5 cm is within the tolerance: the reference stays at 61.
+  const step = baseDepthChange(66, 27, ref);
+  assert.equal(step.action === 'none' && step.reason, 'within_tolerance');
+  ref = nextBaseDepthReference(ref, {
+    reportedCm: 66,
+    residualCm: 39,
+    readAs: 'within_tolerance',
+  });
+  assert.deepEqual(ref, { reportedCm: 61, residualCm: 38 });
+  // The next +10 cm is measured from 61: 15 cm, past the tolerance.
+  const rose = baseDepthChange(76, 26, ref);
+  assert.equal(rose.action === 'add' && rose.wantCm, 12);
+  // Anything read moves the reference.
+  for (const readAs of ['machine_snow', 'weather_error'])
+    assert.deepEqual(
+      nextBaseDepthReference(ref, { reportedCm: 76, residualCm: 40, readAs }),
+      { reportedCm: 76, residualCm: 40 },
+    );
+});
+
+test('a base is established from 90 cm, unless guns were seen in the window', () => {
+  const window = {
+    from: new Date('2026-01-10T00:00:00Z'),
+    to: new Date('2026-01-11T00:00:00Z'),
+  };
+  const at = (cm: number) => ({ reportedCm: cm, residualCm: 0 });
+  assert.equal(baseEstablished(null, [], window), false);
+  assert.equal(
+    baseEstablished(at(BASE_DEPTH_ESTABLISHED_CM - 1), [], window),
+    false,
+  );
+  assert.equal(
+    baseEstablished(at(BASE_DEPTH_ESTABLISHED_CM), [], window),
+    true,
+  );
+  // A sighted hour just inside the window overrides it; one just outside
+  // (the window's end is exclusive) doesn't.
+  assert.equal(
+    baseEstablished(at(120), ['2026-01-10T00:00:00.000Z'], window),
+    false,
+  );
+  assert.equal(
+    baseEstablished(at(120), ['2026-01-11T00:00:00.000Z'], window),
+    true,
+  );
+  assert.equal(
+    baseEstablished(at(120), ['2026-01-09T23:00:00.000Z'], window),
+    true,
+  );
 });
 
 test('an established base gets no snowmaking ahead unless guns were seen', () => {
