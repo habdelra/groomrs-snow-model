@@ -82,10 +82,12 @@ set -a; . ./.env; set +a
 curl -s -XPOST localhost:8090/v1/resorts/<id>/seasons/<season>/initialize \
   -H "Authorization: Bearer $SNOW_MODEL_API_KEY" \
   -H 'content-type: application/json' \
-  -d '{"idempotencyKey":"<id>-<season>-onboard-seed","asOf":"<onboarding day>T12:00:00Z","baseDepthCm":<cm>}'
+  -d '{"idempotencyKey":"<id>-<season>-onboard-seed","asOf":"<onboarding day>T12:00:00Z","baseDepthCm":<cm>,"baseDepthLocation":"base","snowmakingSeason":{"from":"10-15","to":"01-31","points":["base","mid"]}}'
 ```
 
-The managed snowpack then starts from a seed of that depth at the start of the onboarding day (`managed.seed` in the result: `reportedCm` and the modelled `depthCm`, within about 1.5 cm). Refreshes of a seeded season default to `managed` even before any observation (`hasSeededLineage` in `src/jobs/queue.ts`). Also post the reading as a `base_depth` observation so it is on record with its source. On the onboarding day itself the refresh lists it as `no_days_before`; the next day's refresh answers it with little or no change, since the seed already holds it.
+Send `baseDepthLocation` (where the report measured it, usually `base`) and the same `snowmakingSeason` the refreshes send. Without them every point is seeded with the base's figure as machine snow: on 2026-12-10 that put 91 cm of "machine-made" snow on Mammoth's summit, which the resort never makes, and the Why sheet said so. West Coast and Rockies resorts generally make no snow at the summit (piping water that high costs too much energy), so leave `summit` out of their `points`; eastern and Asian resorts usually make snow to the top.
+
+The managed snowpack at each seeded point then starts from the natural spin-up with machine snow on top up to that depth, at the start of the onboarding day (`managed.seed` in the result: `reportedCm`, the modelled `depthCm` and `naturalCm` underneath, within about 1.5 cm). Refreshes of a seeded season default to `managed` even before any observation (`hasSeededLineage` in `src/jobs/queue.ts`). Also post the reading as a `base_depth` observation so it is on record with its source. On the onboarding day itself the refresh lists it as `no_days_before`; the next day's refresh answers it with little or no change, since the seed already holds it.
 
 Don't initialize further back so the reading has days to "take": two weeks of real weather before onboarding melt or reshape what the resort reports, so the first forecast no longer starts from their number. Verify with a managed refresh that `managed.seed` is set and `state.snowDepthCm` is near the report at each point.
 

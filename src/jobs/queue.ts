@@ -29,8 +29,14 @@ export interface JobRequest {
   input: Record<string, unknown>;
   asOf: string;
   spinupDays?: number;
-  // Initialize only: the reported base depth the managed chain starts from.
+  // Initialize only: the reported base depth the managed chain starts from,
+  // where it was measured (see InitializeRequest), and whether the seed goes
+  // on the natural spin-up. Seeds of jobs without `seedOnNatural` were built
+  // from bare ground at every point.
   baseDepthCm?: number;
+  baseDepthLocation?: 'base' | 'mid' | 'summit' | 'resort';
+  baseDepthElevationM?: number;
+  seedOnNatural?: true;
   horizonHours?: number;
   // Resolved when the job is created: see RefreshRequest.
   scenario?: 'natural' | 'managed';

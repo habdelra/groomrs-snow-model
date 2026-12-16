@@ -367,8 +367,17 @@ export async function registerRoutes(app: FastifyInstance, deps: ApiDeps) {
             ? { spinupDays: parsed.data.spinupDays }
             : {}),
           ...(parsed.data.baseDepthCm
-            ? { baseDepthCm: parsed.data.baseDepthCm }
+            ? { baseDepthCm: parsed.data.baseDepthCm, seedOnNatural: true }
             : {}),
+          ...(parsed.data.baseDepthLocation === undefined
+            ? {}
+            : { baseDepthLocation: parsed.data.baseDepthLocation }),
+          ...(parsed.data.baseDepthElevationM === undefined
+            ? {}
+            : { baseDepthElevationM: parsed.data.baseDepthElevationM }),
+          ...(parsed.data.snowmakingSeason === undefined
+            ? {}
+            : { snowmakingSeason: parsed.data.snowmakingSeason }),
         },
       );
     },

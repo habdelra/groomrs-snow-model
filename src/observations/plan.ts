@@ -109,7 +109,21 @@ export const SNOWMAKING_DRY_HOURS_AFTER_PRECIPITATION = 12;
 
 // When a resort makes snow (the refresh's snowmakingSeason): resort-local
 // 'MM-DD' to 'MM-DD' inclusive, or 'none'. Undefined means any day.
-export type SnowmakingSeason = { from: string; to: string } | 'none';
+// `points` names the model points it makes snow at; left out, every point.
+export type SnowmakingSeason =
+  { from: string; to: string; points?: string[] } | 'none';
+
+// The season as it applies at one model point: 'none' at a point the resort
+// makes no snow at (a summit above the treeline, say), so every snowmaking
+// rule treats that point like a resort without snowmaking.
+export function snowmakingSeasonAt(
+  season: SnowmakingSeason | undefined,
+  pointId: string,
+): SnowmakingSeason | undefined {
+  if (season === undefined || season === 'none' || !season.points)
+    return season;
+  return season.points.includes(pointId) ? season : 'none';
+}
 
 // Whether an hour falls in the resort's snowmaking season, resort time.
 export function inSnowmakingSeason(
@@ -656,6 +670,7 @@ export interface SnowmakingPrediction {
   // Depth one recent machine-snow hour left on the ground; null when unknown.
   depthPerHourCm: number | null;
   reason:
+    | 'no_snowmaking'
     | 'recent_production'
     | 'none_recently'
     | 'too_few_cold_hours'
@@ -728,6 +743,9 @@ export function predictSnowmaking(opts: {
     depthPerHourCm,
     sighting: null,
   };
+  // No snowmaking at all here: the resort makes none, or none at this point.
+  if (opts.season === 'none')
+    return { ...base, utilisation: 0, reason: 'no_snowmaking' };
   // An established base needs no more machine snow, unless someone saw the
   // guns running anyway.
   if (

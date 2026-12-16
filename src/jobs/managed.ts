@@ -16,6 +16,7 @@ import {
   groomingForDay,
   baseDepthWeatherError,
   inSnowmakingSeason,
+  snowmakingSeasonAt,
   type SnowmakingSeason,
   observedTechHours,
   sightedHours,
@@ -54,6 +55,8 @@ export interface Checkpoint {
   // On the managed chain's starting state only: the reported base depth it
   // was seeded from (InitializeRequest baseDepthCm).
   seededFromCm?: number;
+  // With it: the depth of natural snow under the seed's machine snow.
+  seededOnCm?: number;
   // On a seed built for a reset reading: the reading it answers.
   resetFrom?: { observationKey: string; reportedCm: number };
   lineageId: string;
@@ -238,14 +241,25 @@ export async function advanceManaged(
 
   const weather = days > 0 ? await host.weather(point, t0, target) : [];
   const cold = snowmakingHours(weather);
-  const season = opts.snowmakingSeason;
+  const season = snowmakingSeasonAt(opts.snowmakingSeason, point.id);
   const tz = resort.location.timezone;
   // Base depth adds machine snow only in cold hours inside the season.
   const seasonCold = new Map(
     [...cold].filter(([iso]) => inSnowmakingSeason(iso, season, tz)),
   );
-  const sighted = sightedHours(resort, point, observations);
-  const observedTech = observedTechHours(resort, point, observations, cold);
+  // At a point the resort makes no snow at, guns seen somewhere on the
+  // mountain say nothing about it; a sighting placed at this point still counts.
+  const excluded = season === 'none' && opts.snowmakingSeason !== 'none';
+  const sightings = excluded
+    ? observations.filter(
+        (o) =>
+          o.kind !== 'snowmaking' ||
+          o.payload.elevationM !== undefined ||
+          (o.payload.location !== undefined && o.payload.location !== 'resort'),
+      )
+    : observations;
+  const sighted = sightedHours(resort, point, sightings);
+  const observedTech = observedTechHours(resort, point, sightings, cold);
   // Every machine-snow hour currently planned. Resolutions add to and take
   // from it as readings are worked through.
   const tech = new Set(observedTech);
@@ -753,8 +767,12 @@ export function establishedDepthCm(
 // starts from the natural spin-up.
 export function seedReport(
   start: Checkpoint,
-): { reportedCm: number; depthCm: number } | null {
+): { reportedCm: number; depthCm: number; naturalCm: number } | null {
   return start.seededFromCm !== undefined
-    ? { reportedCm: start.seededFromCm, depthCm: round1(start.snowDepthCm) }
+    ? {
+        reportedCm: start.seededFromCm,
+        depthCm: round1(start.snowDepthCm),
+        naturalCm: round1(start.seededOnCm ?? 0),
+      }
     : null;
 }

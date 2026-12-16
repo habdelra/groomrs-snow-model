@@ -9,7 +9,7 @@ import type {
   OpenMeteoClient,
   WeatherSeries,
 } from '../weather/open-meteo.ts';
-import { bareGroundSno } from './config.ts';
+import { bareGroundSno, smetTime } from './config.ts';
 import {
   ModelDivergedError,
   runPoint,
@@ -22,12 +22,18 @@ import {
 // not from whatever the weather before onboarding would have built.
 //
 // The seed is made by SNOWPACK itself, so its layers are ones SNOWPACK can
-// carry on: machine snow made from bare ground over a stretch of steady,
-// calm, overcast cold that ends at the seed time, with whole hours of
-// PSUM_TECH at the start and a day to settle after. The weather is synthetic
-// on purpose: nothing about the real weather before onboarding reaches the
-// seed. Hours are searched until the depth at the seed time is as close to
-// the reported depth as whole hours allow (about 3 cm an hour).
+// carry on: machine snow made over a stretch of steady, calm, overcast cold
+// that ends at the seed time, with whole hours of PSUM_TECH at the start and
+// a day to settle after. The weather is synthetic on purpose. Hours are
+// searched until the depth at the seed time is as close to the reported depth
+// as whole hours allow (about 3 cm an hour).
+//
+// Most of a reported base is usually natural snow, so the machine snow goes
+// on top of the natural spin-up (`under`): its state is moved back to the
+// start of the synthetic stretch and carried through it, so at the seed time
+// its layers are natural snow a day or two older than the spin-up left them,
+// settled a little in the cold. A reset reading replaces the snowpack, so it
+// builds from bare ground.
 
 export const SEED_AIR_TEMP_C = -8;
 const SEED_RH_PCT = 80;
@@ -45,6 +51,32 @@ export interface Seed {
   techHours: number;
   depthCm: number;
   reportedCm: number;
+  // Depth of the natural snowpack the machine snow went on (0: bare ground).
+  naturalCm: number;
+}
+
+// A natural state the seed builds on: the spin-up's .sno at the seed time.
+export interface SeedBase {
+  sno: string;
+  depthCm: number;
+}
+
+// The same .sno state `hours` earlier: its ProfileDate and every layer's
+// deposition time move by the same amount, so layer ages at the new
+// ProfileDate are unchanged.
+export function shiftSno(sno: string, hours: number): string {
+  const shift = (stamp: string) =>
+    smetTime(addHours(new Date(`${stamp}Z`), hours)) + stamp.slice(16);
+  const [head, data = ''] = sno.split(/(?<=\[DATA\]\n)/);
+  return (
+    head!.replace(
+      /^(ProfileDate\s*=\s*)(\S+)/m,
+      (_, k: string, v: string) => k + shift(v),
+    ) +
+    data.replace(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?)/gm, (v) =>
+      shift(v),
+    )
+  );
 }
 
 // Steady synthetic weather on every hour from `from` to `to` inclusive.
@@ -76,11 +108,22 @@ export function seedMaxHours(depthCm: number): number {
 
 export async function buildSeed(
   deps: PointRunDeps,
-  opts: { resort: Resort; point: ModelPoint; at: Date; depthCm: number },
+  opts: {
+    resort: Resort;
+    point: ModelPoint;
+    at: Date;
+    depthCm: number;
+    under?: SeedBase;
+  },
 ): Promise<Seed> {
-  const { resort, point, at, depthCm } = opts;
-  const maxHours = seedMaxHours(depthCm);
+  const { resort, point, at, depthCm, under } = opts;
+  const naturalCm = under?.depthCm ?? 0;
+  const gapCm = depthCm - naturalCm;
+  const maxHours = seedMaxHours(gapCm);
   const from = addHours(at, -(maxHours + SEED_SETTLE_HOURS));
+  const initialSno = under
+    ? shiftSno(under.sno, -(maxHours + SEED_SETTLE_HOURS))
+    : bareGroundSno(resort, point, from);
   // Recorded with the seed's run like any weather: its model reads `seed`,
   // and it was "retrieved" when the seed was built.
   const builtAt = new Date().toISOString();
@@ -114,7 +157,7 @@ export async function buildSeed(
         point,
         from,
         to: at,
-        initialSno: bareGroundSno(resort, point, from),
+        initialSno,
         profileIntervalHours: null,
         ...(stability ? { stability } : {}),
         managed: {
@@ -138,7 +181,7 @@ export async function buildSeed(
 
   let count = Math.min(
     maxHours,
-    Math.max(1, Math.round(depthCm / TECH_CM_PER_HOUR_GUESS)),
+    Math.max(1, Math.round(gapCm / TECH_CM_PER_HOUR_GUESS)),
   );
   const tried = new Set<number>();
   let best: Seed | null = null;
@@ -147,9 +190,16 @@ export async function buildSeed(
     const run = await runWith(count);
     const reached = run.met.at(-1)?.snowDepthCm ?? 0;
     if (!best || Math.abs(reached - depthCm) < Math.abs(best.depthCm - depthCm))
-      best = { run, techHours: count, depthCm: reached, reportedCm: depthCm };
+      best = {
+        run,
+        techHours: count,
+        depthCm: reached,
+        reportedCm: depthCm,
+        naturalCm,
+      };
     if (Math.abs(reached - depthCm) <= SEED_TOLERANCE_CM) break;
-    const perHour = reached > 0 ? reached / count : TECH_CM_PER_HOUR_GUESS;
+    const made = reached - naturalCm;
+    const perHour = made > 0 ? made / count : TECH_CM_PER_HOUR_GUESS;
     count = Math.min(
       maxHours,
       Math.max(1, count + Math.round((depthCm - reached) / perHour)),

@@ -13,6 +13,7 @@ import {
   buildSeed,
   seedMaxHours,
   seedWeather,
+  shiftSno,
 } from '../../src/snowpack/seed.ts';
 import type { OpenMeteoClient } from '../../src/weather/open-meteo.ts';
 
@@ -117,4 +118,65 @@ test('a seed adjusts its first guess by the depth an hour really adds', async ()
   // The guess (33 h, 112.2 cm) overshoots; 29 h make 98.6 cm.
   assert.equal(seed.techHours, 29);
   assert.ok(Math.abs(seed.depthCm - 100) <= 1.5);
+});
+
+// A natural state at the seed time: 40 cm, two layers that fell in November.
+const naturalSno = `SMET 1.1 ASCII
+[HEADER]
+station_id       = MID
+ProfileDate      = 2026-12-08T00:00:00
+HS_Last          = 0.400000
+nSoilLayerData   = 0
+nSnowLayerData   = 2
+fields           = timestamp Layer_Thick  T
+[DATA]
+2026-11-20T06:15:00     0.250000   268.0
+2026-11-28T13:00:00     0.150000   266.0
+`;
+
+test('shifting a state moves its profile date and every layer by the same hours', () => {
+  const shifted = shiftSno(naturalSno, -30);
+  assert.match(shifted, /^ProfileDate\s*=\s*2026-12-06T18:00:00$/m);
+  const rows = shifted.split('[DATA]\n')[1]!.trim().split('\n');
+  assert.deepEqual(
+    rows.map((r) => r.split(/\s+/)[0]),
+    ['2026-11-19T00:15:00', '2026-11-27T07:00:00'],
+  );
+  // Everything but the times is untouched.
+  assert.equal(
+    shifted.replace(/\d{4}-\d{2}-\d{2}T[\d:]+/g, ''),
+    naturalSno.replace(/\d{4}-\d{2}-\d{2}T[\d:]+/g, ''),
+  );
+});
+
+test('a seed on natural snow adds machine snow only for the gap to the report', async () => {
+  process.env.FAKE_SNOWPACK_PLAN = JSON.stringify({
+    MID: { cm: 0, cmPerTechHour: 3, onSno: true },
+  });
+  const seed = await buildSeed(await deps(), {
+    resort,
+    point,
+    at,
+    depthCm: 70,
+    under: { sno: naturalSno, depthCm: 40 },
+  });
+  // 30 cm of machine snow on 40 cm of natural snow: 10 hours, not the 23
+  // a 70 cm seed from bare ground would take.
+  assert.equal(seed.techHours, 10);
+  assert.equal(seed.depthCm, 70);
+  assert.equal(seed.naturalCm, 40);
+  // The run starts from the natural state, moved back to the start of the
+  // synthetic window, layers and all.
+  const input = await readFile(
+    join(seed.run.runDir, 'input', 'MID.sno'),
+    'utf8',
+  );
+  const from = seed.run.forcing[0]!.time;
+  assert.equal(
+    new Date(`${/^ProfileDate\s*=\s*(\S+)/m.exec(input)![1]}Z`).getTime() -
+      at.getTime(),
+    -(seedMaxHours(30) + SEED_SETTLE_HOURS) * 3_600_000,
+  );
+  assert.ok(new Date(from).getTime() <= at.getTime());
+  assert.match(input, /^nSnowLayerData\s*=\s*2$/m);
 });

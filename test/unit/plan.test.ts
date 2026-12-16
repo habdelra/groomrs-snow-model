@@ -20,6 +20,7 @@ import {
   latestSnowmakingSighting,
   SNOWMAKING_SIGHTING_UTILISATION,
   inSnowmakingSeason,
+  snowmakingSeasonAt,
   baseDepthWeatherError,
   precipitationBefore,
   STORM_LOOKBACK_HOURS,
@@ -853,6 +854,26 @@ test('predicted snowmaking stays inside the snowmaking season', () => {
   assert.ok(season.hours.length > 0);
   assert.ok(season.hours.every((h) => h < '2027-01-11'));
   assert.deepEqual(predictSnowmaking({ ...opts, season: 'none' }).hours, []);
+
+  // A season naming the points it covers: the same season at a covered point,
+  // none at a point left out (a summit too high to pipe water to).
+  const lower = { from: '10-15', to: '01-10', points: ['base', 'mid'] };
+  assert.deepEqual(
+    predictSnowmaking({ ...opts, season: snowmakingSeasonAt(lower, 'mid') })
+      .hours,
+    season.hours,
+  );
+  const summit = predictSnowmaking({
+    ...opts,
+    season: snowmakingSeasonAt(lower, 'summit'),
+  });
+  assert.deepEqual(summit.hours, []);
+  assert.equal(summit.reason, 'no_snowmaking');
+  // Without `points`, every point is covered.
+  assert.deepEqual(
+    snowmakingSeasonAt({ from: '10-15', to: '01-10' }, 'summit'),
+    { from: '10-15', to: '01-10' },
+  );
 });
 
 test('the share of cold hours used counts only in-season cold', () => {
@@ -888,6 +909,13 @@ test('a snowmaking season names real days of the year', () => {
   assert.equal(ok({ from: '11-01', to: '04-31' }), false);
   assert.equal(ok({ from: '13-01', to: '04-30' }), false);
   assert.equal(ok('always'), false);
+  // `points` names model points, at least one.
+  assert.equal(
+    ok({ from: '11-01', to: '01-31', points: ['base', 'mid'] }),
+    true,
+  );
+  assert.equal(ok({ from: '11-01', to: '01-31', points: [] }), false);
+  assert.equal(ok({ from: '11-01', to: '01-31', points: ['top'] }), false);
 });
 
 function snowmakingSeen(
