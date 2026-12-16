@@ -271,9 +271,10 @@ export async function finishJob(
 }
 
 // Whether the season's current lineage (the newest completed initialize for
-// the resort's configVersion) was seeded with a reported base depth. A seeded
-// season refreshes managed by default even before any observation arrives,
-// since the seed only ever feeds the managed chain.
+// the resort's configVersion) was initialized with a reported base depth. Such
+// a season refreshes managed by default even before any observation arrives,
+// whether or not any point needed a seed: the report is the resort's own
+// figure, and the managed chain is where it applies.
 export async function hasSeededLineage(
   resortId: string,
   season: string,
@@ -281,17 +282,16 @@ export async function hasSeededLineage(
 ): Promise<boolean> {
   return withClient(async (c) => {
     const { rows } = await c.query(
-      `SELECT 1 FROM state_checkpoints sc
-       WHERE sc.scenario = 'seed'
-         AND sc.lineage_id = (
-           SELECT j.id FROM jobs j
-           WHERE j.kind = 'initialize' AND j.status = 'complete'
-             AND j.resort_id = $1 AND j.season = $2
+      `SELECT 1 FROM jobs j
+       WHERE j.id = (
+           SELECT j2.id FROM jobs j2
+           WHERE j2.kind = 'initialize' AND j2.status = 'complete'
+             AND j2.resort_id = $1 AND j2.season = $2
              AND EXISTS (
                SELECT 1 FROM state_checkpoints s
-               WHERE s.lineage_id = j.id AND s.resort_config_version = $3)
-           ORDER BY j.finished_at DESC LIMIT 1)
-       LIMIT 1`,
+               WHERE s.lineage_id = j2.id AND s.resort_config_version = $3)
+           ORDER BY j2.finished_at DESC LIMIT 1)
+         AND j.request ? 'baseDepthCm'`,
       [resortId, season, configVersion],
     );
     return rows.length > 0;

@@ -529,6 +529,12 @@ describe('model recovery with a fake SNOWPACK', () => {
       baseDepthCm: 21,
     });
     assert.deepEqual(await seeds(deep.id), []);
+    // No point needed a seed, yet the resort reported its base: refreshes
+    // still default to managed.
+    assert.equal(
+      await queue.hasSeededLineage(deep.id, '2025/26', deep.configVersion),
+      true,
+    );
   });
 
   test('a base-depth reading marked reset restarts the managed chain from a seed of its depth', async () => {
@@ -787,5 +793,54 @@ describe('model recovery with a fake SNOWPACK', () => {
     assert.equal(after.reason, 'seen_recently');
     assert.equal(after.sighting!.observationKey, 'it/sighting/1');
     assert.equal(after.sighting!.status, 'observed');
+  });
+
+  test('a point left out of the snowmaking season gets no machine snow from resort-wide sightings, and none predicted', async () => {
+    const r = resort('recovery-lower-only');
+    const plan: Plan = {
+      BASE: { cm: 0, cmPerTechHour: 3.4 },
+      SUMMIT: { cm: 0, cmPerTechHour: 3.4 },
+    };
+    const snowmakingSeason = {
+      from: '11-01',
+      to: '03-31',
+      points: ['base'],
+    };
+    await run(r, plan, 'initialize', '2026-01-10T06:00:00Z', 'natural', {
+      baseDepthCm: 25,
+      snowmakingSeason,
+    });
+    await storeBatch(r, {
+      idempotencyKey: 'it/recovery-lower-only/1',
+      through: '2026-01-11T12:00:00Z',
+      observations: [
+        {
+          kind: 'snowmaking',
+          key: 'it/lower-only/guns',
+          skiDay: '2026-01-10',
+          status: 'observed',
+          location: 'resort',
+          validFrom: '2026-01-10T02:00:00Z',
+          validTo: '2026-01-10T12:00:00Z',
+          observedAt: '2026-01-10T12:00:00Z',
+          source: 'human',
+        },
+      ],
+    });
+    const { doc } = await run(
+      r,
+      plan,
+      'refresh',
+      '2026-01-11T13:00:00Z',
+      'managed',
+      { snowmakingForecast: 'predicted', snowmakingSeason },
+    );
+    const [base, summit] = doc!.points;
+    assert.ok(base!.managed!.technicalSnow.length > 0);
+    assert.equal(base!.managed!.forecast.snowmaking.reason, 'seen_recently');
+    assert.deepEqual(summit!.managed!.technicalSnow, []);
+    assert.equal(summit!.managed!.seed, null);
+    assert.equal(summit!.managed!.forecast.snowmaking.reason, 'no_snowmaking');
+    assert.deepEqual(summit!.managed!.forecast.snowmaking.nights, []);
   });
 });

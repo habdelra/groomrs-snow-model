@@ -205,11 +205,12 @@ export const ManagedPoint = z.object({
   // Set when the season was initialized with a reported base depth and this
   // point was seeded: the managed chain started at `appliedFrom` from a
   // snowpack of `depthCm` (as close to `reportedCm` as whole machine-snow
-  // hours allow): `naturalCm` of the natural spin-up with machine snow on
-  // top. Null when it started from the spin-up alone; absent on results made
-  // before it was added. Seeds built before natural snow went under them are
-  // all machine snow from bare ground: `naturalCm` 0. Results made before
-  // `naturalCm` was added lack it.
+  // hours allow): the natural spin-up with machine snow on top. `naturalCm`
+  // is the spin-up's depth before the seed's cold window, which settles it a
+  // little, so it is an upper bound on the natural snow under the machine
+  // snow at `appliedFrom`; 0 for a seed built from bare ground. Null when
+  // the chain started from the spin-up alone; absent on results made before
+  // it was added. `naturalCm` is absent on results made before it was added.
   seed: z
     .object({
       reportedCm: z.number().describe('cm'),
@@ -217,7 +218,7 @@ export const ManagedPoint = z.object({
       naturalCm: z
         .number()
         .optional()
-        .describe('cm of natural snow under the machine snow'),
+        .describe('cm of natural spin-up the seed was built on'),
     })
     .nullable()
     .optional(),

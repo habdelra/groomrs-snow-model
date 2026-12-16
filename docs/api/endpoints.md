@@ -419,7 +419,9 @@ Onboard a resort in season with `baseDepthCm` set to the base depth it reports t
 
 A seed starts from the point's natural spin-up state and adds machine snow on top over synthetic steady cold (−8 °C, calm, overcast, no sun or precipitation): whole hours of snowmaking and a day to settle, ending at the spin-up's end. The natural layers stay natural snow; they come out a day or two older, settled a little in the cold. The hours are searched until the depth is within 1.5 cm of the report, or as close as whole hours allow, so only the gap between the report and the natural snowpack becomes machine snow. The managed snowpack starts from the seed, and every managed result reports it in [`managed.seed`](result-document.md#managed). The natural snowpack is untouched. Every other point's managed snowpack starts from its natural spin-up (`managed.seed: null`).
 
-Seeds built before this rule were machine snow from bare ground at every point (`managed.seed.naturalCm: 0`); initialize the season again to replace them.
+A seed built from bare ground reports `managed.seed.naturalCm: 0`; initialize the season again to rebuild it on the natural snowpack.
+
+A season initialized with `baseDepthCm` refreshes `managed` by default whether or not any point was seeded.
 
 A seeded season refreshes `managed` by default, even before any observation arrives (see [`scenario`'s default](#post-v1resortsidrefresh)). Post the same depth as a `base_depth` observation too, so the reading is on record with its source. A reading on the spin-up's own UTC day is answered by the first refresh on a later day (see [Observations](../observations.md)). Because the seed already holds that depth, it adds little or nothing.
 

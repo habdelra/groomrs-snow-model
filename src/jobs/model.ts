@@ -205,10 +205,16 @@ export class SnowModel {
             point,
             at: target,
             depthCm: baseDepthCm,
-            under: {
-              sno: await readFile(natural.snoPath, 'utf8'),
-              depthCm: natural.snowDepthCm,
-            },
+            // A job queued before seeds went on natural snow keeps building
+            // from bare ground, as its seed is reported (naturalCm 0).
+            ...(job.request.seedOnNatural
+              ? {
+                  under: {
+                    sno: await readFile(natural.snoPath, 'utf8'),
+                    depthCm: natural.snowDepthCm,
+                  },
+                }
+              : {}),
           });
         } catch (err) {
           if (!(err instanceof ModelDivergedError)) throw err;
