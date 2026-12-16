@@ -49,3 +49,12 @@ Project skills are in `.claude/skills/`. Load the matching one before working in
 | `api-docs`             | Any client-visible API change: routes, the contract, job semantics, errors. Updates `docs/api/`      |
 
 **Keep the skills current.** When you learn something non-obvious here (a SNOWPACK quirk, an Open-Meteo coverage gap, a failure mode and its fix), add it to the relevant skill, or create a new skill, in the same change. Skills are how the next agent avoids relearning it.
+
+## Pull requests (standing rule)
+
+Every PR opened in this repo gets two things, without being asked:
+
+- **An independent agent review** run by a separate agent (not the one that wrote the change), following the boxel repo's `pr-review` skill (`~/codez/boxel/.agents/skills/pr-review/SKILL.md`) and the companions it requires (`pr-comment-attribution`, `pr-privacy`, `evergreen-comments`), with this repo's AGENTS.md and project skills as the invariants. Boxel-only parts (ADRs, the UI lens, catalog pairing) don't apply. It posts one COMMENT review on the PR, every comment prefixed `[Claude Code 🤖]`.
+- **A PR monitor** following the boxel `pr-monitor` skill (`~/codez/boxel/.agents/skills/pr-monitor/SKILL.md`), full form: CI turning red, merge conflicts and new review comments, until the PR merges or closes. Fix red CI and conflicts on the branch; answer review threads per `pr-comment-attribution`.
+
+The PR isn't done until both are running.

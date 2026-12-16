@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import type { ResultDocument } from '../../src/contract/v1.ts';
 import type { Resort, ResortRegistry } from '../../src/resorts/registry.ts';
+import type { SnowmakingSeason } from '../../src/observations/plan.ts';
 import type {
   HourlyWeather,
   OpenMeteoClient,
@@ -127,6 +128,7 @@ type Plan = Record<
     fail?: string;
     neutralFails?: boolean;
     cmPerTechHour?: number;
+    onSno?: boolean;
   }
 >;
 
@@ -136,7 +138,12 @@ async function run(
   kind: 'initialize' | 'refresh',
   asOf: string,
   scenario: 'natural' | 'managed' = 'natural',
-  extra: { baseDepthCm?: number; snowmakingForecast?: 'predicted' } = {},
+  extra: {
+    baseDepthCm?: number;
+    baseDepthLocation?: 'base' | 'mid' | 'summit' | 'resort';
+    snowmakingSeason?: SnowmakingSeason;
+    snowmakingForecast?: 'predicted';
+  } = {},
 ): Promise<{ jobId: string; doc?: ResultDocument }> {
   process.env.FAKE_SNOWPACK_PLAN = JSON.stringify(plan);
   const { job } = await queue.createJob({
@@ -148,7 +155,13 @@ async function run(
       input: {},
       asOf,
       ...(extra.baseDepthCm !== undefined
-        ? { baseDepthCm: extra.baseDepthCm }
+        ? { baseDepthCm: extra.baseDepthCm, seedOnNatural: true as const }
+        : {}),
+      ...(extra.baseDepthLocation
+        ? { baseDepthLocation: extra.baseDepthLocation }
+        : {}),
+      ...(extra.snowmakingSeason
+        ? { snowmakingSeason: extra.snowmakingSeason }
         : {}),
       ...(kind === 'refresh'
         ? {
@@ -426,7 +439,11 @@ describe('model recovery with a fake SNOWPACK', () => {
     );
     for (const p of doc!.points) {
       assert.equal(p.managed!.appliedFrom, '2026-01-10T00:00:00.000Z');
-      assert.deepEqual(p.managed!.seed, { reportedCm: 25, depthCm: 23.8 });
+      assert.deepEqual(p.managed!.seed, {
+        reportedCm: 25,
+        depthCm: 23.8,
+        naturalCm: 0,
+      });
     }
     // With no observation yet, a seeded season still refreshes managed by
     // default: the route asks hasSeededLineage.
@@ -451,6 +468,75 @@ describe('model recovery with a fake SNOWPACK', () => {
       false,
     );
   });
+  test('a seed goes on the natural snowpack, only where the report applies and the resort makes snow', async () => {
+    // 20 cm of natural snow at both points; machine snow adds 3 cm an hour.
+    const plan: Plan = {
+      BASE: { cm: 20, cmPerTechHour: 3, onSno: true },
+      SUMMIT: { cm: 20, cmPerTechHour: 3, onSno: true },
+    };
+    const seeds = async (id: string) =>
+      db.withClient(async (c) => {
+        const { rows } = await c.query<{ point_id: string }>(
+          `SELECT point_id FROM state_checkpoints
+           WHERE resort_id = $1 AND scenario = 'seed' ORDER BY point_id`,
+          [id],
+        );
+        return rows.map((x) => x.point_id);
+      });
+    const managedSeeds = async (r: Resort) => {
+      const { doc } = await run(
+        r,
+        plan,
+        'refresh',
+        '2026-01-10T13:00:00Z',
+        'managed',
+      );
+      return Object.fromEntries(
+        doc!.points.map((p) => [p.id, p.managed!.seed]),
+      );
+    };
+
+    // Measured at the base: the summit keeps its natural snow.
+    const atBase = resort('seed-at-base');
+    await run(atBase, plan, 'initialize', '2026-01-10T06:00:00Z', 'natural', {
+      baseDepthCm: 50,
+      baseDepthLocation: 'base',
+    });
+    assert.deepEqual(await seeds(atBase.id), ['base']);
+    assert.deepEqual(await managedSeeds(atBase), {
+      base: { reportedCm: 50, depthCm: 50, naturalCm: 20 },
+      summit: null,
+    });
+
+    // A resort-wide figure, at a resort that makes no snow at its summit.
+    const lowerOnly = resort('seed-lower-only');
+    await run(
+      lowerOnly,
+      plan,
+      'initialize',
+      '2026-01-10T06:00:00Z',
+      'natural',
+      {
+        baseDepthCm: 50,
+        snowmakingSeason: { from: '11-01', to: '03-31', points: ['base'] },
+      },
+    );
+    assert.deepEqual(await seeds(lowerOnly.id), ['base']);
+
+    // The natural snow already reaches the report: nothing to add anywhere.
+    const deep = resort('seed-natural-enough');
+    await run(deep, plan, 'initialize', '2026-01-10T06:00:00Z', 'natural', {
+      baseDepthCm: 21,
+    });
+    assert.deepEqual(await seeds(deep.id), []);
+    // No point needed a seed, yet the resort reported its base: refreshes
+    // still default to managed.
+    assert.equal(
+      await queue.hasSeededLineage(deep.id, '2025/26', deep.configVersion),
+      true,
+    );
+  });
+
   test('a base-depth reading marked reset restarts the managed chain from a seed of its depth', async () => {
     const r = resort('recovery-reset');
     const plan: Plan = {
@@ -596,7 +682,11 @@ describe('model recovery with a fake SNOWPACK', () => {
     // The lineage seed is still the initialize's, not the reset's at the
     // same time (startCheckpoint keys on inputs_hash IS NULL).
     const again = await m('2026-01-10T19:00:00Z');
-    assert.deepEqual(again.seed, { reportedCm: 30, depthCm: 30.6 });
+    assert.deepEqual(again.seed, {
+      reportedCm: 30,
+      depthCm: 30.6,
+      naturalCm: 0,
+    });
     const next = await m('2026-01-11T06:00:00Z');
     assert.deepEqual(
       next.baseDepth.map((b) => b.observationKey),
@@ -626,7 +716,11 @@ describe('model recovery with a fake SNOWPACK', () => {
     const dropped = await m('2026-01-11T08:00:00Z');
     assert.equal(dropped.reset, null);
     assert.equal(dropped.appliedFrom, '2026-01-10T00:00:00.000Z');
-    assert.deepEqual(dropped.seed, { reportedCm: 30, depthCm: 30.6 });
+    assert.deepEqual(dropped.seed, {
+      reportedCm: 30,
+      depthCm: 30.6,
+      naturalCm: 0,
+    });
     assert.deepEqual(
       dropped.unappliedBaseDepth!.map((u) => [u.observationKey, u.reason]),
       [['it/edges/reset', 'at_chain_start']],
@@ -699,5 +793,54 @@ describe('model recovery with a fake SNOWPACK', () => {
     assert.equal(after.reason, 'seen_recently');
     assert.equal(after.sighting!.observationKey, 'it/sighting/1');
     assert.equal(after.sighting!.status, 'observed');
+  });
+
+  test('a point left out of the snowmaking season gets no machine snow from resort-wide sightings, and none predicted', async () => {
+    const r = resort('recovery-lower-only');
+    const plan: Plan = {
+      BASE: { cm: 0, cmPerTechHour: 3.4 },
+      SUMMIT: { cm: 0, cmPerTechHour: 3.4 },
+    };
+    const snowmakingSeason = {
+      from: '11-01',
+      to: '03-31',
+      points: ['base'],
+    };
+    await run(r, plan, 'initialize', '2026-01-10T06:00:00Z', 'natural', {
+      baseDepthCm: 25,
+      snowmakingSeason,
+    });
+    await storeBatch(r, {
+      idempotencyKey: 'it/recovery-lower-only/1',
+      through: '2026-01-11T12:00:00Z',
+      observations: [
+        {
+          kind: 'snowmaking',
+          key: 'it/lower-only/guns',
+          skiDay: '2026-01-10',
+          status: 'observed',
+          location: 'resort',
+          validFrom: '2026-01-10T02:00:00Z',
+          validTo: '2026-01-10T12:00:00Z',
+          observedAt: '2026-01-10T12:00:00Z',
+          source: 'human',
+        },
+      ],
+    });
+    const { doc } = await run(
+      r,
+      plan,
+      'refresh',
+      '2026-01-11T13:00:00Z',
+      'managed',
+      { snowmakingForecast: 'predicted', snowmakingSeason },
+    );
+    const [base, summit] = doc!.points;
+    assert.ok(base!.managed!.technicalSnow.length > 0);
+    assert.equal(base!.managed!.forecast.snowmaking.reason, 'seen_recently');
+    assert.deepEqual(summit!.managed!.technicalSnow, []);
+    assert.equal(summit!.managed!.seed, null);
+    assert.equal(summit!.managed!.forecast.snowmaking.reason, 'no_snowmaking');
+    assert.deepEqual(summit!.managed!.forecast.snowmaking.nights, []);
   });
 });

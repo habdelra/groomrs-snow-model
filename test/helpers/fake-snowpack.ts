@@ -20,7 +20,8 @@
 // 'forecast', on every run for 'always'; NEUTRAL stability succeeds unless
 // `neutralFails`. `cmPerTechHour` adds that much depth for every hour the
 // forcing's PSUM_TECH is on in the run's window (machine snow, as a seed
-// makes it).
+// makes it). `onSno` starts that from the input .sno's HS_Last instead of
+// `cm` when the .sno holds snow (a seed on natural snow).
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +29,7 @@ import { fileURLToPath } from 'node:url';
 interface Plan {
   cm: number;
   cmPerTechHour?: number;
+  onSno?: boolean;
   melt?: boolean;
   fail?: 'forecast' | 'always';
   neutralFails?: boolean;
@@ -64,7 +66,9 @@ const rows = data.trim().split('\n');
 const template = rows[0]!.trim().split(/\s+/);
 const out = join('output', `${station}_run.smet`);
 const HOUR = 3_600_000;
-const at = (s: string) => new Date(`${s}:00Z`).getTime();
+// A SMET time, with or without seconds (real .sno files carry them).
+const at = (s: string) =>
+  new Date(`${s.length === 16 ? `${s}:00` : s}Z`).getTime();
 
 // One output row: depth in cm and SWE in mm, written in the header's units.
 function row(t: number, cm: number, sweMm: number): string {
@@ -87,6 +91,7 @@ function succeed(series: (t: number, f: number) => [number, number]) {
     join('output', `${station}_run.sno`),
     sno
       .replace(/^ProfileDate\s*=.*$/m, `ProfileDate      = ${end}`)
+      .replace(/^HS_Last\s*=.*$/m, `HS_Last          = ${lastCm / 100}`)
       .replace(
         /^nSnowLayerData\s*=.*$/m,
         `nSnowLayerData   = ${lastCm > 0 ? 1 : 0}`,
@@ -139,7 +144,11 @@ if (planText) {
     );
   }
   if (plan.cmPerTechHour) {
-    const cm = plan.cm + plan.cmPerTechHour * techHoursOn();
+    const start =
+      plan.onSno && layers > 0
+        ? Number(/^HS_Last\s*=\s*(\S+)/m.exec(sno)![1]) * 100
+        : plan.cm;
+    const cm = start + plan.cmPerTechHour * techHoursOn();
     succeed(() => [cm, cm * 3]);
     process.exit(0);
   }

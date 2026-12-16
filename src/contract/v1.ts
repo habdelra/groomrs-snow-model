@@ -9,25 +9,6 @@ export const SCHEMA_VERSION = 'groomrs-snow-model/v1';
 const isoTime = z.string().datetime();
 const n = (unit: string) => z.number().nullable().describe(unit);
 
-export const InitializeRequest = z.object({
-  idempotencyKey: z.string().min(1).max(200),
-  // State is built through the start of asOf's UTC day. Defaults to now.
-  asOf: isoTime.optional(),
-  // Overrides the resort's spin-up length (days before typical opening).
-  spinupDays: z.number().int().min(1).max(365).optional(),
-  // The resort's reported base depth at asOf, for a resort onboarded in
-  // season. The managed chain then starts from machine snow of this depth at
-  // every point instead of from the natural spin-up, so the weather before
-  // onboarding doesn't change the starting depth.
-  baseDepthCm: z.number().positive().max(1000).optional(),
-});
-export type InitializeRequest = z.infer<typeof InitializeRequest>;
-
-// The longest refresh window: the weather forecast's reach, 14 days from the
-// start of the current UTC day (FORECAST_REACH_DAYS in weather/open-meteo.ts).
-// asOf is never in the future, so a window this long never ends past it.
-export const MAX_HORIZON_HOURS = 14 * 24;
-
 // A day of the year, MM-DD. 29 February is allowed; it matches only in a leap year.
 const MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const monthDay = z
@@ -37,6 +18,48 @@ const monthDay = z
     (md) => Number(md.slice(3)) <= MONTH_DAYS[Number(md.slice(0, 2)) - 1]!,
     'not a day of the year',
   );
+
+const SnowmakingSeasonSchema = z.union([
+  z.literal('none'),
+  z.object({
+    from: monthDay,
+    to: monthDay,
+    points: z
+      .array(z.enum(['base', 'mid', 'summit']))
+      .min(1)
+      .optional(),
+  }),
+]);
+
+export const InitializeRequest = z.object({
+  idempotencyKey: z.string().min(1).max(200),
+  // State is built through the start of asOf's UTC day. Defaults to now.
+  asOf: isoTime.optional(),
+  // Overrides the resort's spin-up length (days before typical opening).
+  spinupDays: z.number().int().min(1).max(365).optional(),
+  // The resort's reported base depth at asOf, for a resort onboarded in
+  // season. At each point it applies to and the resort makes snow at, the
+  // managed chain then starts from the natural spin-up with machine snow on
+  // top, as much as brings it to this depth. Where the natural snowpack
+  // already reaches it, or the point has no snowmaking, the chain starts
+  // from the natural spin-up alone.
+  baseDepthCm: z.number().positive().max(1000).optional(),
+  // Where the resort measured baseDepthCm, as on a base-depth observation: a
+  // named location or an elevation picks the nearest point, and with neither
+  // (or 'resort') the depth stands for every point. Only those points are
+  // seeded.
+  baseDepthLocation: z.enum(['base', 'mid', 'summit', 'resort']).optional(),
+  baseDepthElevationM: z.number().optional().describe('m'),
+  // Where the resort makes snow, as on a refresh. A seeded point the resort
+  // makes no snow at keeps its natural spin-up.
+  snowmakingSeason: SnowmakingSeasonSchema.optional(),
+});
+export type InitializeRequest = z.infer<typeof InitializeRequest>;
+
+// The longest refresh window: the weather forecast's reach, 14 days from the
+// start of the current UTC day (FORECAST_REACH_DAYS in weather/open-meteo.ts).
+// asOf is never in the future, so a window this long never ends past it.
+export const MAX_HORIZON_HOURS = 14 * 24;
 
 export const RefreshRequest = z.object({
   idempotencyKey: z.string().min(1).max(200),
@@ -57,9 +80,9 @@ export const RefreshRequest = z.object({
   // (from after to wraps the new year), or 'none' for a resort that makes no
   // snow. A base-depth gap is read as machine snow only inside it, and
   // predicted snowmaking stays inside it. Left out, any day can have it.
-  snowmakingSeason: z
-    .union([z.literal('none'), z.object({ from: monthDay, to: monthDay })])
-    .optional(),
+  // `points` names the model points it makes snow at (a summit too high to
+  // pipe water to is left out); left out, every point.
+  snowmakingSeason: SnowmakingSeasonSchema.optional(),
 });
 export type RefreshRequest = z.infer<typeof RefreshRequest>;
 
@@ -179,15 +202,23 @@ export const ManagedPoint = z.object({
   // The first day the managed chain covers; earlier observations are stored
   // but not applied.
   appliedFrom: isoTime,
-  // Set when the season was initialized with a reported base depth: the
-  // managed chain started at `appliedFrom` from machine snow of `depthCm`
-  // (as close to `reportedCm` as whole machine-snow hours allow) instead of
-  // from the natural spin-up. Null when it started from the spin-up; absent
-  // on results made before it was added.
+  // Set when the season was initialized with a reported base depth and this
+  // point was seeded: the managed chain started at `appliedFrom` from a
+  // snowpack of `depthCm` (as close to `reportedCm` as whole machine-snow
+  // hours allow): the natural spin-up with machine snow on top. `naturalCm`
+  // is the spin-up's depth before the seed's cold window, which settles it a
+  // little, so it is an upper bound on the natural snow under the machine
+  // snow at `appliedFrom`; 0 for a seed built from bare ground. Null when
+  // the chain started from the spin-up alone; absent on results made before
+  // it was added. `naturalCm` is absent on results made before it was added.
   seed: z
     .object({
       reportedCm: z.number().describe('cm'),
       depthCm: z.number().describe('cm at appliedFrom'),
+      naturalCm: z
+        .number()
+        .optional()
+        .describe('cm of natural spin-up the seed was built on'),
     })
     .nullable()
     .optional(),
@@ -252,9 +283,11 @@ export const ManagedPoint = z.object({
       // typical share of cold, dry night hours; 'not_seen_recently' none;
       // 'short_history' none, with nothing seen either way.
       // 'base_established': none, because the base is already as deep as
-      // resorts build it and no guns were seen.
+      // resorts build it and no guns were seen. 'no_snowmaking': none,
+      // because the resort makes no snow, or none at this point.
       reason: z.enum([
         'not_requested',
+        'no_snowmaking',
         'recent_production',
         'none_recently',
         'too_few_cold_hours',

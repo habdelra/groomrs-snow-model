@@ -17,6 +17,8 @@ import {
   predictSnowmaking,
   latestSnowmakingSighting,
   precipitatingHours,
+  appliesToPoint,
+  snowmakingSeasonAt,
   snowmakingHours,
   type SnowmakingPrediction,
   sawNoGroomer,
@@ -40,7 +42,7 @@ import {
   notModelledColumn,
 } from '../snowpack/column.ts';
 import { bareGroundSno } from '../snowpack/config.ts';
-import { buildSeed, type Seed } from '../snowpack/seed.ts';
+import { buildSeed, SEED_TOLERANCE_CM, type Seed } from '../snowpack/seed.ts';
 import {
   findGaps,
   joinRuns,
@@ -175,11 +177,23 @@ export class SnowModel {
           null,
         );
       }
-      // A reported base depth: the managed chain starts from machine snow of
-      // that depth at `target`, built apart from the weather.
+      // A reported base depth: at the points it applies to and the resort
+      // makes snow at, the managed chain starts at `target` from the natural
+      // spin-up with machine snow on top, up to that depth. Where the natural
+      // snowpack already reaches it, the spin-up alone is the start.
       const baseDepthCm = job.request.baseDepthCm;
+      const natural = baseDepthCm
+        ? await this.#checkpointFromJob(job, resort, point, target, 'natural')
+        : undefined;
       if (
         baseDepthCm &&
+        natural &&
+        baseDepthCm - natural.snowDepthCm > SEED_TOLERANCE_CM &&
+        appliesToPoint(resort, point, {
+          location: job.request.baseDepthLocation,
+          elevationM: job.request.baseDepthElevationM,
+        }) &&
+        snowmakingSeasonAt(job.request.snowmakingSeason, point.id) !== 'none' &&
         !(await this.#checkpointFromJob(job, resort, point, target, 'seed'))
       ) {
         progress[point.id] = 'running';
@@ -191,6 +205,16 @@ export class SnowModel {
             point,
             at: target,
             depthCm: baseDepthCm,
+            // A job queued before seeds went on natural snow keeps building
+            // from bare ground, as its seed is reported (naturalCm 0).
+            ...(job.request.seedOnNatural
+              ? {
+                  under: {
+                    sno: await readFile(natural.snoPath, 'utf8'),
+                    depthCm: natural.snowDepthCm,
+                  },
+                }
+              : {}),
           });
         } catch (err) {
           if (!(err instanceof ModelDivergedError)) throw err;
@@ -390,7 +414,10 @@ export class SnowModel {
               pastMachineSnow: outcome.machineSnowHours,
               futureCold: snowmakingHours(ahead.hours),
               timeZone: resort.location.timezone,
-              season: job.request.snowmakingSeason,
+              season: snowmakingSeasonAt(
+                job.request.snowmakingSeason,
+                point.id,
+              ),
               precipitating: precipitatingHours(ahead.hours),
               machineSnowDepthCm:
                 outcome.checkpoint.snowDepthCm - natural.snowDepthCm,
@@ -765,7 +792,8 @@ export class SnowModel {
           // managed chain from its seed, at the same time as the spin-up.
           const seed = await c.query(
             `SELECT sc.id, sc.lineage_id, sc.valid_time, sc.sno_path, sc.snow_depth_cm, sc.melted_out_at,
-                    (j.request->>'baseDepthCm')::float AS reported_cm
+                    (j.request->>'baseDepthCm')::float AS reported_cm,
+                    (j.request->>'seedOnNatural')::boolean AS on_natural
              FROM state_checkpoints sc JOIN jobs j ON j.id = sc.lineage_id
              WHERE sc.lineage_id = $1 AND sc.point_id = $2 AND sc.scenario = 'seed'
                AND sc.valid_time = $3 AND sc.inputs_hash IS NULL
@@ -774,7 +802,11 @@ export class SnowModel {
           );
           const row = seed.rows[0];
           return row
-            ? { ...toCheckpoint(row), seededFromCm: Number(row.reported_cm) }
+            ? {
+                ...toCheckpoint(row),
+                seededFromCm: Number(row.reported_cm),
+                seededOnCm: row.on_natural ? natural.snowDepthCm : 0,
+              }
             : natural;
         });
       },
