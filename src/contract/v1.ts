@@ -28,6 +28,9 @@ const SnowmakingSeasonSchema = z.union([
       .array(z.enum(['base', 'mid', 'summit']))
       .min(1)
       .optional(),
+    // The resort is known to make snow hard whenever the weather allows:
+    // assume it, seen or not.
+    assumed: z.boolean().optional(),
   }),
 ]);
 
@@ -284,7 +287,8 @@ export const ManagedPoint = z.object({
       // 'short_history' none, with nothing seen either way.
       // 'base_established': none, because the base is already as deep as
       // resorts build it and no guns were seen. 'no_snowmaking': none,
-      // because the resort makes no snow, or none at this point.
+      // because the resort makes no snow, or none at this point. 'assumed':
+      // the request's snowmakingSeason says to assume it.
       reason: z.enum([
         'not_requested',
         'no_snowmaking',
@@ -295,6 +299,7 @@ export const ManagedPoint = z.object({
         'not_seen_recently',
         'short_history',
         'base_established',
+        'assumed',
       ]),
       // The sighting behind 'seen_recently' or 'not_seen_recently'; null
       // otherwise. Absent on results made before it was added.
@@ -312,7 +317,8 @@ export const ManagedPoint = z.object({
     z.object({
       day: skiDay.describe('UTC day'),
       hours: z.number().int().describe('hours of machine snow added'),
-      basis: z.array(z.enum(['observed', 'base_depth'])),
+      // 'assumed': nobody saw it; the request's snowmakingSeason assumes it.
+      basis: z.array(z.enum(['observed', 'base_depth', 'assumed'])),
     }),
   ),
   baseDepth: z.array(

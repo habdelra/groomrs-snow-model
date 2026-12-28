@@ -569,6 +569,42 @@ describe('observations and the managed snowpack', () => {
   );
 
   test(
+    'an assumed season makes snow on cold days nobody logged, and says so',
+    { timeout: 10 * 60_000 },
+    async () => {
+      const season = { from: '11-01', to: '03-15' };
+      const run = async (tag: string, assumed: boolean) =>
+        (
+          await refresh(tag, {
+            // One day in: a second cold day would establish the base.
+            asOf: '2026-02-02T06:00:00Z',
+            scenario: 'managed',
+            snowmakingSeason: { ...season, assumed },
+            snowmakingForecast: 'predicted',
+          })
+        ).doc;
+      const without = await run('not-assumed', false);
+      const doc = await run('assumed', true);
+      for (const p of without.points)
+        assert.ok(
+          !p.managed!.technicalSnow.some((t) => t.basis.includes('assumed')),
+        );
+      for (const p of doc.points) {
+        const m = p.managed!;
+        assert.ok(
+          m.technicalSnow.some((t) => t.basis.includes('assumed')),
+          `${p.id}: assumed hours are marked`,
+        );
+        assert.equal(m.forecast.snowmaking.reason, 'assumed', p.id);
+        assert.equal(m.forecast.snowmaking.utilisation, 0.6, p.id);
+      }
+      // The guns seen on 1 February keep their own basis at the summit.
+      const summit = doc.points.find((p) => p.id === 'summit')!.managed!;
+      assert.ok(summit.technicalSnow.some((t) => t.basis.includes('observed')));
+    },
+  );
+
+  test(
     'a second refresh reuses every saved day',
     { timeout: 10 * 60_000 },
     async () => {

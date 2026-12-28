@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import type { ManagedPoint } from '../contract/v1.ts';
 import { withClient } from '../db.ts';
 import {
+  BASE_DEPTH_ESTABLISHED_CM,
   BASE_DEPTH_WINDOW_DAYS,
   baseDepthChange,
   baseEstablished,
@@ -19,6 +20,7 @@ import {
   snowmakingSeasonAt,
   type SnowmakingSeason,
   observedTechHours,
+  assumedTechHours,
   sightedHours,
   SNOWMAKING_LOOKBACK_DAYS,
   snowmakingHours,
@@ -403,6 +405,30 @@ export async function advanceManaged(
       a.obs.validFrom.getTime() - b.obs.validFrom.getTime(),
   );
 
+  // Snowmaking the caller assumes, a day at a time, until the base is as deep
+  // as resorts build one. It goes in before the readings, which can take it
+  // back.
+  const assumedTech = new Set<string>();
+  if (season !== undefined && season !== 'none' && season.assumed) {
+    for (let i = 0; i < days; i++) {
+      const hours = assumedTechHours(
+        resort,
+        point,
+        dayStart(i),
+        sightings,
+        seasonCold,
+        sighted,
+      );
+      if (!hours.length) continue;
+      const { checkpoint } = await stateAt(i, tech);
+      if (checkpoint.snowDepthCm >= BASE_DEPTH_ESTABLISHED_CM) continue;
+      for (const h of hours) {
+        if (!tech.has(h)) assumedTech.add(h);
+        tech.add(h);
+      }
+    }
+  }
+
   const resolutions: Resolution[] = [];
   const fromBaseDepth = new Set<string>();
   // The reading each change is measured from (see nextBaseDepthReference):
@@ -525,9 +551,15 @@ export async function advanceManaged(
     const day = dayIso(dayStart(i));
     const hours = [...tech].filter((h) => h.startsWith(day));
     if (hours.length) {
-      const basis = new Set<'observed' | 'base_depth'>();
+      const basis = new Set<'observed' | 'base_depth' | 'assumed'>();
       for (const h of hours)
-        basis.add(fromBaseDepth.has(h) ? 'base_depth' : 'observed');
+        basis.add(
+          fromBaseDepth.has(h)
+            ? 'base_depth'
+            : assumedTech.has(h)
+              ? 'assumed'
+              : 'observed',
+        );
       technicalSnow.push({
         day,
         hours: hours.length,
