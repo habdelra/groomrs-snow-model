@@ -428,6 +428,7 @@ export class SnowModel {
                 point,
                 observations,
                 target,
+                job.request.snowmakingSeason,
               ),
             });
           }

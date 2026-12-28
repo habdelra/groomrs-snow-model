@@ -420,15 +420,17 @@ export async function advanceManaged(
   let previousCompare: Date | null = null;
 
   // Snowmaking the caller assumes, up to a day count, on every night the base
-  // is short of what resorts build. Each stretch goes in once the readings
-  // before it are answered, so it starts from what they left.
+  // is short of what resorts build, judged as the forecast judges it
+  // (establishedDepthCm). Each stretch goes in once the readings before it are
+  // answered, so it starts from what they left.
   const assumedTech = new Set<string>();
   const precipitating = precipitatingHours(weather);
   let assumedDays = 0;
+  let carry = 0;
   const assumeUpTo = async (dayCount: number) => {
     if (season === undefined || season === 'none' || !season.assumed) return;
     for (; assumedDays < dayCount; assumedDays++) {
-      const hours = assumedTechHours({
+      const assumed = assumedTechHours({
         resort,
         point,
         day: dayStart(assumedDays),
@@ -436,15 +438,17 @@ export async function advanceManaged(
         cold: seasonCold,
         precipitating,
         inUse: tech,
+        carry,
       });
-      if (!hours.length) continue;
+      carry = assumed.carry;
+      if (!assumed.hours.length) continue;
       const { checkpoint } = await stateAt(assumedDays, tech);
       const baseCm = Math.max(
         checkpoint.snowDepthCm,
-        previous?.reportedCm ?? 0,
+        latestReportedCm(resolutions, dayStart(assumedDays)),
       );
       if (baseCm >= BASE_DEPTH_ESTABLISHED_CM) continue;
-      for (const h of hours) {
+      for (const h of assumed.hours) {
         assumedTech.add(h);
         tech.add(h);
       }
@@ -491,9 +495,13 @@ export async function advanceManaged(
         timeZone: tz,
         weather,
       }) ?? (established ? 'base_established' : null);
+    // Which hours are only assumed changes the answer, so they are part of it.
+    const guessed = assumedTech.size
+      ? `|${JSON.stringify([...assumedTech].sort())}`
+      : '';
     const basisHash = createHash('sha256')
       .update(
-        `${before.hash}|${obs.id}|${JSON.stringify(season ?? null)}|${noMachineSnow ?? ''}|${JSON.stringify(previous)}|${window.from.toISOString()}`,
+        `${before.hash}|${obs.id}|${JSON.stringify(season ?? null)}|${noMachineSnow ?? ''}|${JSON.stringify(previous)}|${window.from.toISOString()}${guessed}`,
       )
       .digest('hex')
       .slice(0, 24);
@@ -504,7 +512,7 @@ export async function advanceManaged(
       basisHash,
     );
     if (!resolution) {
-      resolution = await resolve({
+      resolution = await resolveReading({
         obsKey: obs.key,
         reportedCm,
         compareAt,
@@ -620,7 +628,7 @@ export async function advanceManaged(
 // or removed in the window before the reading; the run is repeated with a
 // better count until the depth lands close to the aim. Whatever is left is
 // reported, never forced in.
-async function resolve(a: {
+export async function resolveReading(a: {
   obsKey: string;
   reportedCm: number;
   compareAt: Date;
@@ -671,83 +679,137 @@ async function resolve(a: {
           note: WEATHER_ERROR_NOTES[change.reason],
         };
 
-  const adding = change.action === 'add';
-  const want =
-    change.action === 'none' || outgrown
-      ? change.changeCm!
-      : change.action === 'add'
-        ? change.wantCm
-        : -change.wantCm;
-  // A report that didn't fall says nothing against snow someone saw made.
-  const removable =
-    change.action === 'none'
-      ? { window: a.window, hours: a.assumed }
-      : { window: a.removalWindow, hours: a.tech };
-  if (adding && a.noMachineSnow)
+  if (change.action === 'add') {
+    if (a.noMachineSnow)
+      return {
+        ...base,
+        readAs: 'weather_error',
+        readAsReason: a.noMachineSnow,
+        note: WEATHER_ERROR_NOTES[a.noMachineSnow],
+      };
+    const added = await fitHours({
+      wantCm: change.wantCm,
+      fromCm: a.modelledBeforeCm,
+      choose: (n) => chooseHoursToAdd(n, a.window, a.cold, a.sighted, a.tech),
+      depthWith: (hours) => a.depthWith(new Set([...a.tech, ...hours])),
+    });
+    if (!added.hours.length)
+      return {
+        ...base,
+        readAs: 'weather_error',
+        readAsReason: 'no_cold_hours',
+        note: [...a.cold.keys()].some((h) => {
+          const t = Date.parse(h);
+          return t >= a.window.from.getTime() && t < a.window.to.getTime();
+        })
+          ? 'every hour cold enough to make snow in the window already has machine snow, or its day is full'
+          : WEATHER_ERROR_NOTES.no_cold_hours,
+      };
     return {
       ...base,
-      readAs: 'weather_error',
-      readAsReason: a.noMachineSnow,
-      note: WEATHER_ERROR_NOTES[a.noMachineSnow],
+      readAs: 'machine_snow',
+      modelledAfterCm: round1(added.depthCm),
+      addHours: added.hours,
+      residualCm: round1(a.reportedCm - added.depthCm),
+      note: added.ranOut ? 'ran out of hours cold enough to make snow' : null,
     };
-  let count = Math.max(1, Math.round(Math.abs(want) / TECH_CM_PER_HOUR_GUESS));
-  let best: { hours: string[]; depth: number } | null = null;
-  let note: string | null = null;
-  const tried = new Set<number>();
-  for (let trial = 0; trial < MAX_TRIALS; trial++) {
-    if (tried.has(count)) break;
-    tried.add(count);
-    const hours = adding
-      ? chooseHoursToAdd(count, a.window, a.cold, a.sighted, a.tech)
-      : chooseHoursToRemove(count, removable.window, removable.hours);
-    if (!hours.length) {
-      note = adding
-        ? 'no hours cold enough to make snow in the window'
-        : 'no machine snow in the window to take back';
-      break;
-    }
-    const trialTech = new Set(a.tech);
-    for (const h of hours) {
-      if (adding) trialTech.add(h);
-      else trialTech.delete(h);
-    }
-    const depth = await a.depthWith(trialTech);
-    const achieved = depth - a.modelledBeforeCm;
-    if (
-      !best ||
-      Math.abs(want - achieved) <
-        Math.abs(want - (best.depth - a.modelledBeforeCm))
-    )
-      best = { hours, depth };
-    if (hours.length < count) {
-      note = adding
-        ? 'ran out of hours cold enough to make snow'
-        : 'ran out of machine snow to take back';
-      break;
-    }
-    if (Math.abs(want - achieved) <= TRIAL_TOLERANCE_CM) break;
-    const next =
-      achieved !== 0 && Math.sign(achieved) === Math.sign(want)
-        ? Math.max(1, Math.round((count * want) / achieved))
-        : count * 2;
-    count = next;
   }
-  if (!best)
+
+  const without = (hours: Iterable<string>) => {
+    const left = new Set(a.tech);
+    for (const h of hours) left.delete(h);
+    return left;
+  };
+  // Assumed hours go first, as far as the model outgrew the report.
+  let taken: FittedHours = {
+    hours: [],
+    depthCm: a.modelledBeforeCm,
+    ranOut: false,
+  };
+  if (outgrown)
+    taken = await fitHours({
+      wantCm: change.changeCm!,
+      fromCm: a.modelledBeforeCm,
+      choose: (n) => chooseHoursToRemove(n, a.window, a.assumed),
+      depthWith: (hours) => a.depthWith(without(hours)),
+    });
+  // Then any machine snow, only as far as the report itself fell.
+  if (change.action === 'remove') {
+    const stillCm = change.wantCm - (a.modelledBeforeCm - taken.depthCm);
+    if (!outgrown || stillCm > TRIAL_TOLERANCE_CM) {
+      const left = without(taken.hours);
+      const more = await fitHours({
+        wantCm: -stillCm,
+        fromCm: taken.depthCm,
+        choose: (n) => chooseHoursToRemove(n, a.removalWindow, left),
+        depthWith: (hours) => a.depthWith(without([...taken.hours, ...hours])),
+      });
+      taken = {
+        hours: [...taken.hours, ...more.hours].sort(),
+        depthCm: more.depthCm,
+        ranOut: more.ranOut,
+      };
+    } else taken.ranOut = false;
+  }
+  if (!taken.hours.length)
     return {
       ...base,
       readAs: 'weather_error',
-      readAsReason: adding ? 'no_cold_hours' : 'no_machine_snow_to_take_back',
-      note,
+      readAsReason: 'no_machine_snow_to_take_back',
+      note: WEATHER_ERROR_NOTES.no_machine_snow_to_take_back,
     };
   return {
     ...base,
     readAs: 'machine_snow',
-    modelledAfterCm: round1(best.depth),
-    addHours: adding ? best.hours : [],
-    removeHours: adding ? [] : best.hours,
-    residualCm: round1(a.reportedCm - best.depth),
-    note,
+    modelledAfterCm: round1(taken.depthCm),
+    removeHours: taken.hours,
+    residualCm: round1(a.reportedCm - taken.depthCm),
+    note: taken.ranOut ? 'ran out of machine snow to take back' : null,
   };
+}
+
+interface FittedHours {
+  hours: string[];
+  depthCm: number;
+  // Fewer hours were left to choose than the last try asked for.
+  ranOut: boolean;
+}
+
+// The hours that move the depth from `fromCm` by `wantCm` (negative to take
+// snow back): the run is repeated with a better count until it lands close.
+async function fitHours(a: {
+  wantCm: number;
+  fromCm: number;
+  choose: (count: number) => string[];
+  depthWith: (hours: string[]) => Promise<number>;
+}): Promise<FittedHours> {
+  let count = Math.max(
+    1,
+    Math.round(Math.abs(a.wantCm) / TECH_CM_PER_HOUR_GUESS),
+  );
+  let best: FittedHours | null = null;
+  let ranOut = false;
+  const tried = new Set<number>();
+  for (let trial = 0; trial < MAX_TRIALS && !tried.has(count); trial++) {
+    tried.add(count);
+    const hours = a.choose(count);
+    ranOut = hours.length < count;
+    if (!hours.length) break;
+    const depthCm = await a.depthWith(hours);
+    const achieved = depthCm - a.fromCm;
+    if (
+      !best ||
+      Math.abs(a.wantCm - achieved) <
+        Math.abs(a.wantCm - (best.depthCm - a.fromCm))
+    )
+      best = { hours, depthCm, ranOut: false };
+    if (ranOut || Math.abs(a.wantCm - achieved) <= TRIAL_TOLERANCE_CM) break;
+    count =
+      achieved !== 0 && Math.sign(achieved) === Math.sign(a.wantCm)
+        ? Math.max(1, Math.round((count * a.wantCm) / achieved))
+        : count * 2;
+  }
+  return { ...(best ?? { hours: [], depthCm: a.fromCm }), ranOut };
 }
 
 const WEATHER_ERROR_NOTES: Record<WeatherErrorReason, string> = {
@@ -822,11 +884,23 @@ export function establishedDepthCm(
   outcome: ManagedOutcome,
   target: Date,
 ): number {
-  const from = target.getTime() - SNOWMAKING_LOOKBACK_DAYS * DAY_MS;
-  const latest = outcome.applied.baseDepth
-    .filter((b) => Date.parse(b.comparedAt) >= from)
-    .at(-1);
-  return Math.max(outcome.checkpoint.snowDepthCm, latest?.reportedCm ?? 0);
+  return Math.max(
+    outcome.checkpoint.snowDepthCm,
+    latestReportedCm(outcome.applied.baseDepth, target),
+  );
+}
+
+// The latest answered reading's figure in the snowmaking lookback before
+// `at`, or 0 without one. `answered` is in the order they were compared.
+function latestReportedCm(
+  answered: { comparedAt: string; reportedCm: number }[],
+  at: Date,
+): number {
+  const from = at.getTime() - SNOWMAKING_LOOKBACK_DAYS * DAY_MS;
+  const latest = answered.at(-1);
+  return latest && Date.parse(latest.comparedAt) >= from
+    ? latest.reportedCm
+    : 0;
 }
 
 // `managed.seed`: what the managed chain was seeded from, or null when it

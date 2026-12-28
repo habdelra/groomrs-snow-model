@@ -69,8 +69,9 @@ export const RefreshRequest = z.object({
   asOf: isoTime.optional(),
   horizonHours: z.number().int().min(1).max(MAX_HORIZON_HOURS).default(168),
   // 'managed' applies stored grooming, snowmaking and base-depth observations.
-  // Left out, it is 'managed' when the resort has observations for the season
-  // and 'natural' otherwise.
+  // Left out, it is 'managed' when the resort has observations for the season,
+  // its lineage was initialized with `baseDepthCm`, or `snowmakingSeason` has
+  // `assumed` set, and 'natural' otherwise.
   scenario: z.enum(['natural', 'managed']).optional(),
   // What to assume on a night with no grooming observation: nothing, or the
   // resort's usual overnight pass. The caller knows the resort's habit.
