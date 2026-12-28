@@ -56,7 +56,7 @@ A webcam rarely sees snowmaking: most of it happens in the dark. So the evidence
 2. **Weather says when.** Guns only run when the wet-bulb temperature is low enough. Machine snow is only ever placed on hours at or below −2.5 °C wet-bulb.
 3. **Sightings sharpen the timing.** Where guns were seen, those hours are used first.
 
-A `snowmaking` observation with status `observed` turns on one cold hour in four inside its window. That is a modest guess: an observation never says how much was made, and base depth corrects it. `not_observed` and `unknown` say nothing about what happened in the dark and change nothing.
+A `snowmaking` observation with status `observed` turns on one cold hour in four inside its window. That is a modest guess: an observation never says how much was made, and base depth corrects it. `unknown` changes nothing. `not_observed` says nothing about what happened in the dark and places no snow, but one a person logged stops [assumed snowmaking](#assumed-snowmaking) that day, and can decide the [snowmaking ahead](#snowmaking-over-the-forecast).
 
 ### Base depth
 
@@ -70,7 +70,7 @@ For each reading, at each model point it applies to:
 2. **Measure the change.** `changeCm` is this gap less the gap the reference reading left once answered: what the report changed by since then, less what the model changed by. The reference is the last reading that was not within the tolerance (step 3). A seed or a reset counts as a reading of the depth it was built to. On a chain that wasn't seeded, the first reading has nothing before it: it becomes the reference, sets the gap later readings are measured from, and adds nothing (`no_earlier_reading`).
 3. **Ignore small changes.** A change within 10 cm is left alone, and the reference stays where it was. A figure in whole inches is no finer than about 2.5 cm, and resorts round and update their figure loosely; a night of guns on the measured run moves it by more. Because the reference stays, a base built a few centimetres at a time adds up: Blue Mountain's 61, 66, 76 cm reads the 76 against the 61.
 4. **Add machine snow** when the report rose. The aim is the change, but never more than the report itself rose by: a flat or falling report never adds machine snow, however far the model has settled below it (`report_did_not_rise`). Whole hours of machine snow go on cold hours between the reference reading and this one, at most 14 days back: sighted hours first, then the coldest. The days are run again, the result is measured, and the hour count is adjusted until the depth lands within 2 cm of the aim.
-5. **Or take it back** when the report fell by more than the model did, never more than the report fell by. Machine-snow hours are removed, most recent first, from any machine snow in the 14 days, whichever reading or sighting placed it. Only machine snow can be removed. An ungroomed pack never goes below what the weather left; a groomed one can, because grooming compacts the managed pack only. A model that rose while the report didn't fall (a storm the resort doesn't show) keeps its machine snow (`report_did_not_fall`).
+5. **Or take it back** when the report fell by more than the model did, never more than the report fell by. Machine-snow hours are removed, most recent first, from any machine snow in the 14 days, whichever reading or sighting placed it. Only machine snow can be removed. An ungroomed pack never goes below what the weather left; a groomed one can, because grooming compacts the managed pack only. A model that rose while the report didn't fall (a storm the resort doesn't show) keeps its machine snow (`report_did_not_fall`), unless some of it was only [assumed](#assumed-snowmaking).
 6. **Report what is left.** The remaining gap comes back with the result. It is never forced in. A reading that was acted on becomes the reference, so what is left is never read again as a change.
 
 A rise the resort can't have made is not machine snow. The refresh's `snowmakingSeason` says when the resort makes snow; a rise is put down to the weather model instead, and adds nothing, when:
@@ -84,12 +84,13 @@ Inside the season only in-season cold hours take machine snow. A fall is still a
 
 ### Assumed snowmaking
 
-Some resorts are known to run their guns whenever the weather allows, but nobody can watch them do it. `assumed: true` in the refresh's `snowmakingSeason` says so: `{"from": "11-01", "to": "03-15", "assumed": true}`. At each point the season covers, every day of the managed chain then gets machine snow in 0.6 of its in-season cold hours (rounded up), spread evenly through them, with no sighting needed. 0.6 is the same cap the forecast uses, and it is an assumption, not a fit: run from mid-November 2026 it built 36 cm at Blue Mountain's base by 28 December, where the skier's reading was 15 cm.
+Some resorts are known to run their guns whenever the weather allows, but nobody can watch them do it. `assumed: true` in the refresh's `snowmakingSeason` says so: `{"from": "11-01", "to": "03-15", "assumed": true}`. Every past night the season covers then gets machine snow by the rule the forecast uses (below): 0.6 of the hours between 18:00 and 04:00 resort time that are cold enough and clear of precipitation, coldest first, with no sighting needed. The share is taken per UTC day, rounded up. 0.6 is the forecast's cap. It is an assumption, not a fit, and an aggressive one.
 
-- A day a person logged as "not seen" gets none. A webcam's "not seen" doesn't count.
-- Hours inside a sighting's window follow the sighting's own rule instead.
-- It stops while the managed depth is 90 cm or more, the established base above.
-- Base-depth readings are answered after it, so a report that falls takes assumed hours back like any others.
+- A day inside a window a person logged as "not seen" gets none. A webcam's "not seen" doesn't count.
+- Hours a sighting placed count toward the share, so a night someone saw never gets less than one nobody did.
+- A night adds none when the base is established: the managed depth, or the last reading acted on, is 90 cm or more.
+- Readings correct it. Assumed snow is only a guess, so a report the model has outgrown by more than 10 cm since the reading it is measured from takes assumed hours back, even when the report itself didn't fall. The nights after it are assumed again. On a chain that wasn't seeded the first reading still only sets the reference; mark a reading `reset` to start from it.
+- A refresh that assumes snowmaking is `managed` unless it says otherwise.
 
 `managed.technicalSnow` marks these hours `assumed`, so a caller can tell them from machine snow someone saw. Leave `assumed` out wherever sightings or regular base-depth reports exist: they are better than an assumption.
 

@@ -826,4 +826,47 @@ describe('observations and the managed snowpack', () => {
       }
     },
   );
+
+  test(
+    'a flat report takes assumed snow back, and later nights still get it',
+    { timeout: 10 * 60_000 },
+    async () => {
+      // 20 cm on 2, 3 and 4 February, while the assumed guns pile it up.
+      const flat = await api<BatchResponse>(
+        `/v1/resorts/${RESORT}/observations`,
+        {
+          method: 'POST',
+          body: {
+            idempotencyKey: `it-${RUN_NONCE}-obs-flat`,
+            through: '2026-02-05T00:00:00Z',
+            observations: startingSet()
+              .filter((o) => o.key === KEY.depth)
+              .map((o) => ({ ...o, depthCm: 20 })),
+          },
+        },
+      );
+      assert.equal(flat.body.counts.amended, 1);
+      // Said without a scenario: assuming snowmaking asks for the managed one.
+      const { doc } = await refresh('flat', {
+        asOf: '2026-02-08T06:00:00Z',
+        snowmakingSeason: { from: '11-01', to: '03-15', assumed: true },
+      });
+      assert.equal(doc.scenario, 'managed');
+      for (const p of doc.points) {
+        const m = p.managed!;
+        const taken = m.baseDepth.filter((b) => b.removedHours > 0);
+        assert.ok(taken.length > 0, `${p.id}: a flat report takes snow back`);
+        for (const b of taken) {
+          assert.ok(b.modelledAfterCm < b.modelledBeforeCm);
+          assert.equal(b.readAs, 'machine_snow');
+        }
+        assert.ok(
+          m.technicalSnow.some(
+            (t) => t.day >= '2026-02-05' && t.basis.includes('assumed'),
+          ),
+          `${p.id}: nights after the last report are assumed again`,
+        );
+      }
+    },
+  );
 });

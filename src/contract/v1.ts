@@ -122,7 +122,9 @@ export const GroomingObservation = z.object({
 export const SnowmakingObservation = z.object({
   kind: z.literal('snowmaking'),
   ...observationBase,
-  // 'not_observed' and 'unknown' say nothing about what happened in the dark.
+  // 'not_observed' and 'unknown' say nothing about what happened in the dark,
+  // except that a person's 'not_observed' outweighs a sighting or an assumed
+  // season (docs/observations.md).
   status: z.enum(['observed', 'not_observed', 'unknown']),
   positiveSamples: z.number().int().min(0).optional(),
   samples: z.number().int().min(0).optional(),

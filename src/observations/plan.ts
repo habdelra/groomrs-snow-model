@@ -111,7 +111,7 @@ export const SNOWMAKING_DRY_HOURS_AFTER_PRECIPITATION = 12;
 // 'MM-DD' to 'MM-DD' inclusive, or 'none'. Undefined means any day.
 // `points` names the model points it makes snow at; left out, every point.
 // `assumed` says to take it that the guns run whenever the weather allows,
-// at SNOWMAKING_MAX_UTILISATION, on days nobody logged a sighting too.
+// at SNOWMAKING_MAX_UTILISATION, on nights nobody logged a sighting too.
 export type SnowmakingSeason =
   { from: string; to: string; points?: string[]; assumed?: boolean } | 'none';
 
@@ -528,42 +528,57 @@ export function observedTechHours(
   return out;
 }
 
-// Machine-snow hours for one UTC day of a season with `assumed` set:
-// SNOWMAKING_MAX_UTILISATION of its cold hours, spread evenly. That is more
-// than a sighting gives, because the caller says how hard the resort works and
-// a sighting doesn't. Hours a sighting covers are left to it, and a day a
-// person logged as "not seen" gets none.
+// Machine-snow hours to assume on one UTC day of a season with `assumed` set.
+// The rule is predictSnowmaking's, so a night holds what it was forecast to:
+// SNOWMAKING_MAX_UTILISATION of the night's cold hours clear of precipitation,
+// coldest first. Hours already in use there (a sighting's) count toward that
+// share, and a day inside a window a person logged as "not seen" gets none.
 // 00:00 is left out because it also ends the day before (techHoursForDay), so
 // a day's assumption never changes a day already run.
-export function assumedTechHours(
-  resort: Resort,
-  point: ModelPoint,
-  day: Date,
-  observations: StoredObservation[],
-  seasonCold: Map<string, number>,
-  sighted: Set<string>,
-): string[] {
-  const end = day.getTime() + DAY_MS;
-  const notSeen = observations.some(
+export function assumedTechHours(a: {
+  resort: Resort;
+  point: ModelPoint;
+  day: Date;
+  observations: StoredObservation[];
+  cold: Map<string, number>;
+  precipitating: ReadonlySet<string>;
+  inUse: ReadonlySet<string>;
+}): string[] {
+  const start = a.day.getTime();
+  const end = start + DAY_MS;
+  const notSeen = a.observations.some(
     (o) =>
       o.kind === 'snowmaking' &&
       o.status === 'not_observed' &&
       o.source === 'human' &&
-      o.validFrom.getTime() >= day.getTime() &&
       o.validFrom.getTime() < end &&
-      appliesToPoint(resort, point, o.payload),
+      o.validTo.getTime() >= start &&
+      appliesToPoint(a.resort, a.point, o.payload),
   );
   if (notSeen) return [];
-  const out: string[] = [];
-  let n = 0;
-  for (let t = day.getTime() + HOUR_MS; t < end; t += HOUR_MS) {
-    const iso = new Date(t).toISOString();
-    if (!seasonCold.has(iso) || sighted.has(iso)) continue;
-    n++;
-    if (out.length < Math.ceil(n * SNOWMAKING_MAX_UTILISATION - 1e-9))
-      out.push(iso);
-  }
-  return out;
+  const wet = [...a.precipitating].map(Date.parse).sort((x, y) => x - y);
+  const night = [...a.cold].filter(([iso]) => {
+    const t = Date.parse(iso);
+    return (
+      t > start &&
+      t < end &&
+      snowmakingNight(iso, a.resort.location.timezone) !== null &&
+      !afterPrecipitation(iso, wet)
+    );
+  });
+  const used = night.filter(([iso]) => a.inUse.has(iso)).length;
+  const share = Math.ceil(night.length * SNOWMAKING_MAX_UTILISATION - 1e-9);
+  const inDay = [...a.inUse].filter((iso) => {
+    const t = Date.parse(iso);
+    return t >= start && t < end;
+  }).length;
+  const count = Math.min(share - used, MAX_TECH_HOURS_PER_DAY - inDay);
+  return night
+    .filter(([iso]) => !a.inUse.has(iso))
+    .sort(([x, twX], [y, twY]) => twX - twY || (x < y ? -1 : 1))
+    .slice(0, Math.max(0, count))
+    .map(([iso]) => iso)
+    .sort();
 }
 
 // Cold hours inside any window where guns were seen, used to prefer those
@@ -665,7 +680,8 @@ export interface SnowmakingSighting {
 
 // The latest snowmaking observation that says yes or no for this point,
 // from SNOWMAKING_SIGHTING_LOOKBACK_HOURS before `target` to the end of its
-// UTC day. A "not seen" counts only when a person logged it: a webcam's
+// UTC day (one that began earlier counts while its window reaches into that
+// time). A "not seen" counts only when a person logged it: a webcam's
 // routine daily "nothing seen" says little (guns can sit out of frame or run
 // at night), and must not outweigh staff who saw snow being made.
 export function latestSnowmakingSighting(
@@ -682,7 +698,7 @@ export function latestSnowmakingSighting(
     if (o.status !== 'observed' && o.status !== 'not_observed') continue;
     if (o.status === 'not_observed' && o.source !== 'human') continue;
     const t = o.validFrom.getTime();
-    if (t < from || t >= to) continue;
+    if (o.validTo.getTime() < from || t >= to) continue;
     if (!appliesToPoint(resort, point, o.payload)) continue;
     if (
       !best ||

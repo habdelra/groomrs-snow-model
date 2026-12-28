@@ -402,11 +402,14 @@ export async function registerRoutes(app: FastifyInstance, deps: ApiDeps) {
         return problem(reply, 400, 'bad_request', asOf);
       const season = seasonFor(resort.hemisphere, asOf);
       // Managed once the resort has observations for the season, or its
-      // season was initialized with a reported base depth (a seed), unless
-      // the caller says otherwise. Resolved here so a retry does the same work.
+      // season was initialized with a reported base depth (a seed), or the
+      // request assumes snowmaking, unless the caller says otherwise. Resolved
+      // here so a retry does the same work.
+      const requested = parsed.data.snowmakingSeason;
       const scenario =
         parsed.data.scenario ??
-        ((await hasObservations(resort.id, season)) ||
+        ((typeof requested === 'object' && requested.assumed) ||
+        (await hasObservations(resort.id, season)) ||
         (await hasSeededLineage(resort.id, season, resort.configVersion))
           ? 'managed'
           : 'natural');
