@@ -16,6 +16,7 @@ import {
   groomingForDay,
   MAX_TECH_HOURS_PER_DAY,
   observedTechHours,
+  assumedTechHours,
   predictSnowmaking,
   latestSnowmakingSighting,
   SNOWMAKING_SIGHTING_UTILISATION,
@@ -1029,6 +1030,144 @@ test('on a short record, a sighting decides even when the record holds a few mac
   });
   assert.equal(no.reason, 'not_seen_recently');
   assert.deepEqual(no.hours, []);
+});
+
+test("assumed snowmaking takes three in five of a night's cold, dry hours, except where a person saw none", () => {
+  const on = (
+    observations: StoredObservation[] = [],
+    opts: { cold?: Map<string, number>; wet?: string[]; inUse?: string[] } = {},
+  ) =>
+    assumedTechHours({
+      resort,
+      point: base,
+      day,
+      observations,
+      cold: opts.cold ?? coldHours('2026-01-16T00:00:00.000Z', 24),
+      precipitating: new Set(opts.wet ?? []),
+      inUse: new Set(opts.inUse ?? []),
+    });
+  const at = (h: string) => `2026-01-16T${h}:00:00.000Z`;
+  // New York's night (18:00 to 04:00) on this UTC day is 01:00-08:00 and
+  // 23:00, 00:00 left out: 9 hours, so 6, the coldest.
+  assert.deepEqual(on(), ['02', '03', '04', '07', '08', '23'].map(at));
+  assert.deepEqual(on([], { cold: new Map() }), []);
+  // Daytime cold isn't used, as the forecast doesn't use it.
+  assert.deepEqual(
+    on([], { cold: coldHours('2026-01-16T10:00:00.000Z', 12) }),
+    [],
+  );
+  // Rain at 10:00 rules out 22:00 and before; 23:00 is 13 hours later.
+  assert.deepEqual(
+    on([], {
+      cold: coldHours('2026-01-16T10:00:00.000Z', 14),
+      wet: [at('10')],
+    }),
+    [at('23')],
+  );
+  assert.deepEqual(
+    on([], {
+      cold: coldHours('2026-01-16T10:00:00.000Z', 14),
+      wet: [at('11')],
+    }),
+    [],
+  );
+  // Hours a sighting already placed count toward the share.
+  const seen = on([], { inUse: [at('01'), at('05')] });
+  assert.equal(seen.length, 4);
+  assert.ok(!seen.includes(at('01')) && !seen.includes(at('05')));
+  // Never past the day's cap, whatever hours are in use.
+  assert.equal(
+    on([], {
+      inUse: Array.from({ length: 13 }, (_, i) =>
+        at(String(i + 9).padStart(2, '0')),
+      ),
+    }).length,
+    1,
+  );
+  const notSeen = (from: string, extra: Partial<Observation> = {}) => [
+    snowmakingSeen('not_observed', from, extra),
+  ];
+  assert.deepEqual(on(notSeen('2026-01-16T14:00:00Z')), []);
+  // A window that began days earlier and reaches into this one.
+  assert.deepEqual(
+    on(
+      notSeen('2026-01-13T22:00:00Z', {
+        validTo: '2026-01-16T00:30:00Z',
+      } as Partial<Observation>),
+    ),
+    [],
+  );
+  // The day before's, and a webcam's, say nothing about this day.
+  assert.equal(on(notSeen('2026-01-15T14:00:00Z')).length, 6);
+  assert.equal(
+    on(
+      notSeen('2026-01-16T14:00:00Z', {
+        source: 'webcam',
+      } as Partial<Observation>),
+    ).length,
+    6,
+  );
+});
+
+test('an assumed season predicts snowmaking on any record, unless a person saw none or the base is established', () => {
+  const target = new Date('2026-01-16T00:00:00Z');
+  const season = { from: '11-01', to: '03-15', assumed: true };
+  const opts = {
+    target,
+    pastCold: coldHours('2025-12-20T00:00:00.000Z', 200),
+    pastMachineSnow: new Set<string>(),
+    futureCold: coldHours('2026-01-16T00:00:00.000Z', 20),
+    timeZone: 'UTC',
+    season,
+  };
+  for (const historyFrom of ['2026-01-15T00:00:00Z', '2025-12-01T00:00:00Z']) {
+    const p = predictSnowmaking({
+      ...opts,
+      historyFrom: new Date(historyFrom),
+    });
+    assert.equal(p.reason, 'assumed');
+    assert.equal(p.utilisation, 0.6);
+    assert.equal(p.sighting, null);
+    assert.ok(p.hours.length > 0);
+  }
+  const without = predictSnowmaking({
+    ...opts,
+    season: { from: '11-01', to: '03-15' },
+    historyFrom: new Date('2026-01-15T00:00:00Z'),
+  });
+  assert.equal(without.reason, 'short_history');
+  const no = predictSnowmaking({
+    ...opts,
+    sighting: {
+      observationKey: 'k',
+      status: 'not_observed',
+      validFrom: '2026-01-15T13:00:00.000Z',
+    },
+  });
+  assert.equal(no.reason, 'not_seen_recently');
+  assert.deepEqual(no.hours, []);
+  assert.equal(
+    predictSnowmaking({ ...opts, baseDepthCm: BASE_DEPTH_ESTABLISHED_CM })
+      .reason,
+    'base_established',
+  );
+});
+
+test('a sighting that began before the lookback counts while its window reaches into it', () => {
+  const target = new Date('2026-01-16T00:00:00Z');
+  const latest = (validTo: string) =>
+    latestSnowmakingSighting(
+      resort,
+      base,
+      [
+        snowmakingSeen('not_observed', '2026-01-10T14:00:00Z', {
+          validTo,
+        } as Partial<Observation>),
+      ],
+      target,
+    );
+  assert.equal(latest('2026-01-15T12:00:00Z')?.status, 'not_observed');
+  assert.equal(latest('2026-01-13T12:00:00Z'), null);
 });
 
 test("a webcam's \"no snowmaking seen\" doesn't count as a sighting; a person's does", () => {

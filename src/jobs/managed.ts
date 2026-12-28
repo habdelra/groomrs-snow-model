@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import type { ManagedPoint } from '../contract/v1.ts';
 import { withClient } from '../db.ts';
 import {
+  BASE_DEPTH_ESTABLISHED_CM,
   BASE_DEPTH_WINDOW_DAYS,
   baseDepthChange,
   baseEstablished,
@@ -19,6 +20,8 @@ import {
   snowmakingSeasonAt,
   type SnowmakingSeason,
   observedTechHours,
+  assumedTechHours,
+  precipitatingHours,
   sightedHours,
   SNOWMAKING_LOOKBACK_DAYS,
   snowmakingHours,
@@ -415,6 +418,39 @@ export async function advanceManaged(
       ? null
       : { reportedCm: seededCm, residualCm: seededCm - start.snowDepthCm };
   let previousCompare: Date | null = null;
+
+  // Snowmaking the caller assumes, up to a day count, on every night the base
+  // is short of what resorts build. Each stretch goes in once the readings
+  // before it are answered, so it starts from what they left.
+  const assumedTech = new Set<string>();
+  const precipitating = precipitatingHours(weather);
+  let assumedDays = 0;
+  const assumeUpTo = async (dayCount: number) => {
+    if (season === undefined || season === 'none' || !season.assumed) return;
+    for (; assumedDays < dayCount; assumedDays++) {
+      const hours = assumedTechHours({
+        resort,
+        point,
+        day: dayStart(assumedDays),
+        observations: sightings,
+        cold: seasonCold,
+        precipitating,
+        inUse: tech,
+      });
+      if (!hours.length) continue;
+      const { checkpoint } = await stateAt(assumedDays, tech);
+      const baseCm = Math.max(
+        checkpoint.snowDepthCm,
+        previous?.reportedCm ?? 0,
+      );
+      if (baseCm >= BASE_DEPTH_ESTABLISHED_CM) continue;
+      for (const h of hours) {
+        assumedTech.add(h);
+        tech.add(h);
+      }
+    }
+  };
+
   for (const { obs, compareAt } of readings) {
     const reportedCm = (obs.payload as { depthCm: number }).depthCm;
     const dayCount = Math.round((compareAt.getTime() - t0.getTime()) / DAY_MS);
@@ -441,6 +477,7 @@ export async function advanceManaged(
       to: compareAt,
     };
 
+    await assumeUpTo(dayCount);
     const before = await stateAt(dayCount, tech);
     // A rise reads as machine snow only when snowmaking is plausible on the
     // reading's own day (see baseDepthWeatherError), and not once the base is
@@ -476,6 +513,7 @@ export async function advanceManaged(
         modelledBeforeCm: before.checkpoint.snowDepthCm,
         previous,
         tech,
+        assumed: assumedTech,
         cold: seasonCold,
         noMachineSnow,
         sighted,
@@ -495,7 +533,10 @@ export async function advanceManaged(
       tech.add(h);
       fromBaseDepth.add(h);
     }
-    for (const h of resolution.removeHours) tech.delete(h);
+    for (const h of resolution.removeHours) {
+      tech.delete(h);
+      assumedTech.delete(h);
+    }
     resolutions.push(resolution);
     const next = nextBaseDepthReference(previous, {
       reportedCm,
@@ -506,6 +547,7 @@ export async function advanceManaged(
     previous = next;
   }
 
+  await assumeUpTo(days);
   const final = await stateAt(days, tech);
 
   const groomedNights: ManagedPoint['groomedNights'] = [];
@@ -525,9 +567,15 @@ export async function advanceManaged(
     const day = dayIso(dayStart(i));
     const hours = [...tech].filter((h) => h.startsWith(day));
     if (hours.length) {
-      const basis = new Set<'observed' | 'base_depth'>();
+      const basis = new Set<'observed' | 'base_depth' | 'assumed'>();
       for (const h of hours)
-        basis.add(fromBaseDepth.has(h) ? 'base_depth' : 'observed');
+        basis.add(
+          fromBaseDepth.has(h)
+            ? 'base_depth'
+            : assumedTech.has(h)
+              ? 'assumed'
+              : 'observed',
+        );
       technicalSnow.push({
         day,
         hours: hours.length,
@@ -583,6 +631,8 @@ async function resolve(a: {
   // first.
   previous: BaseDepthReference | null;
   tech: Set<string>;
+  // The machine-snow hours in `tech` that are only assumed.
+  assumed: Set<string>;
   cold: Map<string, number>;
   sighted: Set<string>;
   // Set when a rise must not be read as machine snow.
@@ -605,7 +655,13 @@ async function resolve(a: {
     readAsReason: null,
     note: null,
   };
-  if (change.action === 'none')
+  // Snow assumed since the reading this one is measured from is only a guess,
+  // so a report the model has outgrown takes it back even without falling.
+  const outgrown =
+    (change.action === 'remove' ||
+      (change.action === 'none' && change.reason === 'report_did_not_fall')) &&
+    chooseHoursToRemove(1, a.window, a.assumed).length > 0;
+  if (change.action === 'none' && !outgrown)
     return change.reason === 'within_tolerance'
       ? base
       : {
@@ -616,7 +672,17 @@ async function resolve(a: {
         };
 
   const adding = change.action === 'add';
-  const want = adding ? change.wantCm : -change.wantCm;
+  const want =
+    change.action === 'none' || outgrown
+      ? change.changeCm!
+      : change.action === 'add'
+        ? change.wantCm
+        : -change.wantCm;
+  // A report that didn't fall says nothing against snow someone saw made.
+  const removable =
+    change.action === 'none'
+      ? { window: a.window, hours: a.assumed }
+      : { window: a.removalWindow, hours: a.tech };
   if (adding && a.noMachineSnow)
     return {
       ...base,
@@ -633,7 +699,7 @@ async function resolve(a: {
     tried.add(count);
     const hours = adding
       ? chooseHoursToAdd(count, a.window, a.cold, a.sighted, a.tech)
-      : chooseHoursToRemove(count, a.removalWindow, a.tech);
+      : chooseHoursToRemove(count, removable.window, removable.hours);
     if (!hours.length) {
       note = adding
         ? 'no hours cold enough to make snow in the window'
