@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   establishedDepthCm,
   type ManagedOutcome,
+  resolveReading,
   unappliedReason,
 } from '../../src/jobs/managed.ts';
 
@@ -89,4 +90,49 @@ test('an established base counts the deeper of the managed depth and the latest 
     ),
     60,
   );
+});
+
+test('a falling report takes assumed snow back first, then seen snow only as far as it fell', async () => {
+  // 3 cm an hour. The reference read 40 cm with no gap; since then 30 cm of
+  // natural snow fell, and the guns were seen for 12 hours.
+  const hour = (n: number) =>
+    new Date(Date.parse('2026-01-05T00:00:00Z') + n * 3_600_000).toISOString();
+  const seen = Array.from({ length: 12 }, (_, i) => hour(i));
+  const answer = (reportedCm: number, guesses: number) => {
+    const assumed = Array.from({ length: guesses }, (_, i) => hour(20 + i));
+    const tech = new Set([...seen, ...assumed]);
+    const window = {
+      from: at('2026-01-05T00:00:00Z'),
+      to: at('2026-01-08T00:00:00Z'),
+    };
+    return resolveReading({
+      obsKey: 'k',
+      reportedCm,
+      compareAt: window.to,
+      window,
+      removalWindow: window,
+      modelledBeforeCm: 70 + 3 * tech.size,
+      previous: { reportedCm: 40, residualCm: 0 },
+      tech,
+      assumed: new Set(assumed),
+      cold: new Map(),
+      sighted: new Set(seen),
+      noMachineSnow: null,
+      depthWith: async (hours) => 70 + 3 * hours.size,
+    });
+  };
+  // Fell by 12 cm: 4 hours, with or without a guess among them.
+  assert.equal((await answer(28, 0)).removeHours.length, 4);
+  const mixed = await answer(28, 1);
+  assert.equal(mixed.removeHours.length, 4);
+  assert.ok(mixed.removeHours.includes(hour(20)));
+  // Guesses go beyond the fall, and nothing seen goes with them.
+  const guessed = await answer(28, 10);
+  assert.deepEqual(
+    guessed.removeHours,
+    Array.from({ length: 10 }, (_, i) => hour(20 + i)),
+  );
+  // A flat report takes back guesses only.
+  assert.deepEqual((await answer(40, 2)).removeHours, [hour(20), hour(21)]);
+  assert.deepEqual((await answer(40, 0)).removeHours, []);
 });

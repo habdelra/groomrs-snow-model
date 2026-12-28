@@ -294,6 +294,17 @@ export function snowmakingNight(iso: string, timeZone: string): string | null {
   return evening.toISOString().slice(0, 10);
 }
 
+// The evening of the night nearest an instant: from local noon to noon is one
+// night's watch, so 09:00 on the 6th means the night of the 5th and 15:00 the
+// night of the 6th. Agrees with snowmakingNight on every night hour.
+function nearestNight(at: Date, timeZone: string): string {
+  return new Date(
+    at.getTime() + utcOffsetHours(timeZone, at) * HOUR_MS - DAY_MS / 2,
+  )
+    .toISOString()
+    .slice(0, 10);
+}
+
 // Whether an hour is a precipitating hour or falls within
 // SNOWMAKING_DRY_HOURS_AFTER_PRECIPITATION after one. `wet` is sorted.
 function afterPrecipitation(iso: string, wet: number[]): boolean {
@@ -529,12 +540,16 @@ export function observedTechHours(
 }
 
 // Machine-snow hours to assume on one UTC day of a season with `assumed` set.
-// The rule is predictSnowmaking's, so a night holds what it was forecast to:
-// SNOWMAKING_MAX_UTILISATION of the night's cold hours clear of precipitation,
-// coldest first. Hours already in use there (a sighting's) count toward that
-// share, and a day inside a window a person logged as "not seen" gets none.
-// 00:00 is left out because it also ends the day before (techHoursForDay), so
-// a day's assumption never changes a day already run.
+// The rule is predictSnowmaking's: SNOWMAKING_MAX_UTILISATION of the night's
+// cold hours clear of precipitation, coldest first, with the fraction of an
+// hour left over carried to the next day (`carry`). It is taken per UTC day,
+// because the chain runs in UTC days, so a night's hours can fall differently
+// than forecast while the total stays the same (short by the 00:00 hours on
+// nights cold only around then). Hours already in use there (a
+// sighting's) count toward that share, and a night a person logged as "not
+// seen" gets none. 00:00 counts toward the share but is never chosen: it also
+// ends the day before (techHoursForDay), so choosing it would change a day
+// already run.
 export function assumedTechHours(a: {
   resort: Resort;
   point: ModelPoint;
@@ -543,42 +558,47 @@ export function assumedTechHours(a: {
   cold: Map<string, number>;
   precipitating: ReadonlySet<string>;
   inUse: ReadonlySet<string>;
-}): string[] {
+  carry: number;
+}): { hours: string[]; carry: number } {
   const start = a.day.getTime();
   const end = start + DAY_MS;
-  const notSeen = a.observations.some(
-    (o) =>
-      o.kind === 'snowmaking' &&
-      o.status === 'not_observed' &&
-      o.source === 'human' &&
-      o.validFrom.getTime() < end &&
-      o.validTo.getTime() >= start &&
-      appliesToPoint(a.resort, a.point, o.payload),
-  );
-  if (notSeen) return [];
+  const tz = a.resort.location.timezone;
+  const notSeen = a.observations
+    .filter(
+      (o) =>
+        o.kind === 'snowmaking' &&
+        o.status === 'not_observed' &&
+        o.source === 'human' &&
+        appliesToPoint(a.resort, a.point, o.payload),
+    )
+    .map((o) => [nearestNight(o.validFrom, tz), nearestNight(o.validTo, tz)]);
   const wet = [...a.precipitating].map(Date.parse).sort((x, y) => x - y);
   const night = [...a.cold].filter(([iso]) => {
     const t = Date.parse(iso);
+    if (t < start || t >= end || afterPrecipitation(iso, wet)) return false;
+    const evening = snowmakingNight(iso, tz);
     return (
-      t > start &&
-      t < end &&
-      snowmakingNight(iso, a.resort.location.timezone) !== null &&
-      !afterPrecipitation(iso, wet)
+      evening !== null &&
+      !notSeen.some(([from, to]) => from! <= evening && evening <= to!)
     );
   });
   const used = night.filter(([iso]) => a.inUse.has(iso)).length;
-  const share = Math.ceil(night.length * SNOWMAKING_MAX_UTILISATION - 1e-9);
+  const want = night.length * SNOWMAKING_MAX_UTILISATION + a.carry;
+  const share = Math.floor(want + 1e-9);
   const inDay = [...a.inUse].filter((iso) => {
     const t = Date.parse(iso);
     return t >= start && t < end;
   }).length;
   const count = Math.min(share - used, MAX_TECH_HOURS_PER_DAY - inDay);
-  return night
-    .filter(([iso]) => !a.inUse.has(iso))
-    .sort(([x, twX], [y, twY]) => twX - twY || (x < y ? -1 : 1))
-    .slice(0, Math.max(0, count))
-    .map(([iso]) => iso)
-    .sort();
+  return {
+    hours: night
+      .filter(([iso]) => Date.parse(iso) > start && !a.inUse.has(iso))
+      .sort(([x, twX], [y, twY]) => twX - twY || (x < y ? -1 : 1))
+      .slice(0, Math.max(0, count))
+      .map(([iso]) => iso)
+      .sort(),
+    carry: want - share,
+  };
 }
 
 // Cold hours inside any window where guns were seen, used to prefer those
@@ -680,8 +700,9 @@ export interface SnowmakingSighting {
 
 // The latest snowmaking observation that says yes or no for this point,
 // from SNOWMAKING_SIGHTING_LOOKBACK_HOURS before `target` to the end of its
-// UTC day (one that began earlier counts while its window reaches into that
-// time). A "not seen" counts only when a person logged it: a webcam's
+// UTC day. In a season with `assumed` set, one that began earlier counts too
+// while its window reaches into that time: there only a person's "not seen"
+// stops the assumption, so it holds for as long as they watched. A "not seen" counts only when a person logged it: a webcam's
 // routine daily "nothing seen" says little (guns can sit out of frame or run
 // at night), and must not outweigh staff who saw snow being made.
 export function latestSnowmakingSighting(
@@ -689,16 +710,18 @@ export function latestSnowmakingSighting(
   point: ModelPoint,
   observations: StoredObservation[],
   target: Date,
+  season?: SnowmakingSeason,
 ): SnowmakingSighting | null {
   const from = target.getTime() - SNOWMAKING_SIGHTING_LOOKBACK_HOURS * HOUR_MS;
   const to = target.getTime() + DAY_MS;
+  const byWindow = season !== undefined && season !== 'none' && season.assumed;
   let best: StoredObservation | null = null;
   for (const o of observations) {
     if (o.kind !== 'snowmaking') continue;
     if (o.status !== 'observed' && o.status !== 'not_observed') continue;
     if (o.status === 'not_observed' && o.source !== 'human') continue;
     const t = o.validFrom.getTime();
-    if (o.validTo.getTime() < from || t >= to) continue;
+    if ((byWindow ? o.validTo.getTime() : t) < from || t >= to) continue;
     if (!appliesToPoint(resort, point, o.payload)) continue;
     if (
       !best ||
