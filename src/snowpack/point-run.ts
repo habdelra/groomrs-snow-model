@@ -296,7 +296,7 @@ export interface ResilientRun extends PointRunResult {
 }
 
 // Recoveries allowed within one run, of all kinds together.
-const MAX_RECOVERIES = 5;
+const MAX_RECOVERIES = 6;
 
 // The calculation step of a run repeated after a failed computation. The
 // template's 15 minutes can swing the surface temperature of deep snow past
@@ -310,10 +310,11 @@ const FALLBACK_STEP_MINUTES = 5;
 //    that snow is dropped and the run restarts from bare ground there. A
 //    column that thin carries nothing a rider could use.
 // 2. On a deeper column, the same span is run again with a shorter
-//    calculation step. A run with machine snow skips this: PSUM_TECH is an
+//    calculation step. A span with machine snow skips this: PSUM_TECH is an
 //    amount per step, so more steps would make more snow.
-// 3. If that fails too, the span is run again at the template's step with
-//    ATMOSPHERIC_STABILITY = NEUTRAL (SLF's operational setting).
+// 3. If that fails too, the span is run again with ATMOSPHERIC_STABILITY =
+//    NEUTRAL (SLF's operational setting), keeping the shorter step if it was
+//    tried.
 // 4. If that fails too: a run that saves state (`onDeepFailure:
 //    'bare_ground'`) restarts from bare ground at the failure even so, so the
 //    season's state always moves on and a later refresh is never stuck on the
@@ -391,7 +392,12 @@ export async function runPointResilient(
           from,
           to: err.failedAt ?? opts.to,
         });
-        if (!stepMinutes && !opts.managed?.techHours.size) {
+        // Only the hours this span simulates: a forecast split in two gets the
+        // whole window's machine-snow hours for both parts.
+        const machineSnow = [...(opts.managed?.techHours ?? [])].some(
+          (h) => h >= from.toISOString() && h <= opts.to.toISOString(),
+        );
+        if (!stepMinutes && !machineSnow) {
           stepMinutes = FALLBACK_STEP_MINUTES;
           stepFallbacks.push({
             from: from.toISOString(),
@@ -401,7 +407,6 @@ export async function runPointResilient(
           });
           continue;
         }
-        stepMinutes = undefined;
         fallbacks.push({
           from: from.toISOString(),
           to: opts.to.toISOString(),

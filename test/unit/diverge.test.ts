@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -218,17 +218,100 @@ test('a failure on a deep column is first run again with a shorter step', async 
   assert.ok(run.met.every((h) => h.snowDepthCm === 20));
 });
 
+// The step and stability scheme a run was made with.
+async function settings(run: { runDir: string }) {
+  const ini = await readFile(join(run.runDir, 'io.ini'), 'utf8');
+  const value = (key: string) =>
+    new RegExp(`^${key} = (.+)$`, 'm').exec(ini)![1];
+  return [
+    value('CALCULATION_STEP_LENGTH'),
+    value('PSUM::accumulate::period'),
+    value('ATMOSPHERIC_STABILITY'),
+  ];
+}
+
 test('a run with machine snow keeps its step, since PSUM_TECH is an amount per step', async () => {
-  const run = await withEnv(
+  for (const hour of [from, to]) {
+    const run = await withEnv(
+      {
+        FAKE_SNOWPACK_DEPTH_FACTOR: '20',
+        FAKE_SNOWPACK_SUCCESS_CM: '20',
+        FAKE_SNOWPACK_SHORT_STEP_WORKS: '1',
+      },
+      () => deep('throw', new Set([hour.toISOString()])),
+    );
+    assert.deepEqual(run.stepFallbacks, []);
+    assert.equal(run.fallbacks.length, 1);
+    assert.deepEqual(await settings(run), ['15.0', '900', 'NEUTRAL']);
+  }
+});
+
+test('machine snow outside the span being repeated does not rule out a shorter step', async () => {
+  const later = await withEnv(
     {
       FAKE_SNOWPACK_DEPTH_FACTOR: '20',
       FAKE_SNOWPACK_SUCCESS_CM: '20',
       FAKE_SNOWPACK_SHORT_STEP_WORKS: '1',
     },
-    () => deep('throw', new Set([from.toISOString()])),
+    () => deep('throw', new Set(['2025-12-03T01:00:00.000Z'])),
   );
-  assert.deepEqual(run.stepFallbacks, []);
+  assert.equal(later.stepFallbacks.length, 1);
+  assert.deepEqual(later.fallbacks, []);
+
+  // Machine snow before a bare-ground restart, then a deep failure after it.
+  const earlier = await withEnv(
+    {
+      FAKE_SNOWPACK_FAILURES: JSON.stringify([
+        { at: '2025-11-30T12:15:00', cm: 2 },
+        { at: '2025-12-01T12:15:00', cm: 20, passesWith: 'shorter step' },
+      ]),
+    },
+    () => deep('throw', new Set(['2025-11-30T03:00:00.000Z'])),
+  );
+  assert.deepEqual(
+    earlier.stepFallbacks.map((f) => f.from),
+    ['2025-11-30T11:00:00.000Z'],
+  );
+  assert.deepEqual(earlier.fallbacks, []);
+});
+
+test('a bare-ground restart after a shorter step keeps that step', async () => {
+  const run = await withEnv(
+    {
+      FAKE_SNOWPACK_FAILURES: JSON.stringify([
+        { at: '2025-11-30T12:15:00', cm: 20, passesWith: 'shorter step' },
+        { at: '2025-12-01T12:15:00', cm: 2 },
+      ]),
+    },
+    () => deep('throw'),
+  );
+  assert.equal(run.stepFallbacks.length, 1);
+  assert.deepEqual(
+    run.restarts.map((r) => [r.at, r.snowDepthCm]),
+    [['2025-12-01T11:00:00.000Z', 2]],
+  );
+  assert.deepEqual(run.fallbacks, []);
+  assert.deepEqual(await settings(run), ['5.0', '300', 'MO_MICHLMAYR']);
+});
+
+test('a run gets past both fallbacks and four thin-snow restarts, and gives up on a fifth', async () => {
+  const failures = [
+    { at: '2025-11-30T06:15:00', cm: 20, passesWith: 'NEUTRAL' },
+    ...['11-30T18', '12-01T06', '12-01T18', '12-02T06', '12-02T18'].map(
+      (t) => ({ at: `2025-${t}:15:00`, cm: 2 }),
+    ),
+  ];
+  const run = await withEnv(
+    { FAKE_SNOWPACK_FAILURES: JSON.stringify(failures.slice(0, 5)) },
+    () => deep('bare_ground'),
+  );
+  assert.equal(run.stepFallbacks.length, 1);
   assert.equal(run.fallbacks.length, 1);
+  assert.equal(run.restarts.length, 4);
+  assert.equal(run.met.at(-1)!.time, to.toISOString());
+  await withEnv({ FAKE_SNOWPACK_FAILURES: JSON.stringify(failures) }, () =>
+    assert.rejects(deep('bare_ground'), ModelDivergedError),
+  );
 });
 
 test('a deep-column failure a shorter step cannot fix is run again with NEUTRAL stability', async () => {
@@ -246,6 +329,7 @@ test('a deep-column failure a shorter step cannot fix is run again with NEUTRAL 
   ]);
   assert.deepEqual(run.restarts, []);
   assert.equal(run.stepFallbacks.length, 1);
+  assert.deepEqual(await settings(run), ['5.0', '300', 'NEUTRAL']);
   assert.equal(run.failedRuns.length, 2);
   assert.equal(run.failedRuns[0]!.to.toISOString(), FAILED_AT);
   // The whole span again, from the same state: the column is kept.

@@ -15,6 +15,12 @@
 //   FAKE_SNOWPACK_SHORT_STEP_WORKS is set.
 // - From bare ground it succeeds with zero depth.
 //
+// Failure-list mode (FAKE_SNOWPACK_FAILURES = JSON of Failure[], in time
+// order), for several failures in one run: a run stops at the first failure
+// more than two hours after its start, with `cm` of snow, unless it has the
+// setting that failure `passesWith`. Past them all it succeeds with
+// FAKE_SNOWPACK_SUCCESS_CM of snow.
+//
 // Plan mode (FAKE_SNOWPACK_PLAN = JSON of { STATION: Plan }), for whole jobs:
 // a run succeeds with `cm` of snow throughout (`melt`: falling from `cm` to
 // 2 cm while losing most of its water). With `fail` it fails six hours in
@@ -37,6 +43,13 @@ interface Plan {
   fail?: 'forecast' | 'always';
   neutralFails?: boolean;
   shortStepWorks?: boolean;
+}
+
+interface Failure {
+  // When the computation fails, UTC, as 2025-12-01T21:15:00.
+  at: string;
+  cm: number;
+  passesWith?: 'shorter step' | 'NEUTRAL';
 }
 
 const FIXTURES = join(
@@ -128,6 +141,31 @@ function fail(line: string) {
   process.exit(1);
 }
 
+// The output up to `ts`, `cm` deep, and SNOWPACK's log of a failure there.
+function failAt(ts: string, cm: number) {
+  const lines: string[] = [];
+  for (let t = at(profileDate); t <= at(ts); t += HOUR)
+    lines.push(row(t, cm, cm * 3));
+  writeFileSync(out, `${head}[DATA]\n${lines.join('\n')}\n`);
+  fail(
+    `${ts}] [Snowpack.cc:998] Temperature out of bound at beginning of iteration!\n[E] [${ts}] [Snowpack.cc:2170] Snowpack computation not completed\n`,
+  );
+}
+
+const failuresText = process.env.FAKE_SNOWPACK_FAILURES;
+if (failuresText) {
+  const next = (JSON.parse(failuresText) as Failure[]).find(
+    (f) =>
+      at(f.at) > at(profileDate) + 2 * HOUR &&
+      !(f.passesWith === 'shorter step' && shortStep) &&
+      !(f.passesWith === 'NEUTRAL' && neutral),
+  );
+  if (next) failAt(next.at, next.cm);
+  const cm = Number(process.env.FAKE_SNOWPACK_SUCCESS_CM ?? '0');
+  succeed(() => [cm, cm * 3]);
+  process.exit(0);
+}
+
 const planText = process.env.FAKE_SNOWPACK_PLAN;
 if (planText) {
   const plan = (JSON.parse(planText) as Record<string, Plan>)[station] ?? {
@@ -139,15 +177,8 @@ if (planText) {
     (!neutral || plan.neutralFails) &&
     !(shortStep && plan.shortStepWorks);
   if (failing) {
-    const t0 = at(profileDate);
-    const lines = [0, 1, 2, 3, 4, 5, 6].map((h) =>
-      row(t0 + h * HOUR, plan.cm, plan.cm * 3),
-    );
-    writeFileSync(out, `${head}[DATA]\n${lines.join('\n')}\n`);
-    const ts = new Date(t0 + 6 * HOUR + 15 * 60_000).toISOString().slice(0, 19);
-    fail(
-      `${ts}] [Snowpack.cc:998] Temperature out of bound at beginning of iteration!\n[E] [${ts}] [Snowpack.cc:2170] Snowpack computation not completed\n`,
-    );
+    const t = at(profileDate) + 6 * HOUR + 15 * 60_000;
+    failAt(new Date(t).toISOString().slice(0, 19), plan.cm);
   }
   if (plan.cmPerTechHour) {
     const start =
