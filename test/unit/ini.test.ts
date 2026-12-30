@@ -103,6 +103,27 @@ test('a managed run adds grooming and a resampling rule for machine snow', () =>
   );
 });
 
+test('a shorter-step run changes the step and the precipitation period with it', () => {
+  const base = {
+    station: 'BASE',
+    inputDir: '/i',
+    outputDir: '/o',
+    profileIntervalHours: 3,
+  };
+  assert.equal(
+    renderIni(readIniTemplate(), { ...base, stepMinutes: 5 }),
+    renderIni(readIniTemplate(), base)
+      .replace(
+        'CALCULATION_STEP_LENGTH = 15.0',
+        'CALCULATION_STEP_LENGTH = 5.0',
+      )
+      .replace(
+        'PSUM::accumulate::period = 900',
+        'PSUM::accumulate::period = 300',
+      ),
+  );
+});
+
 test('a fallback run swaps only the stability scheme', () => {
   const base = {
     station: 'BASE',

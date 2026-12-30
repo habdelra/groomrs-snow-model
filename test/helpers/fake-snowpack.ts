@@ -11,6 +11,8 @@
 //   depth to make it a deep column.
 // - A run with ATMOSPHERIC_STABILITY = NEUTRAL succeeds unless
 //   FAKE_SNOWPACK_NEUTRAL_FAILS is set, with FAKE_SNOWPACK_SUCCESS_CM of snow.
+//   So does one with a shorter calculation step when
+//   FAKE_SNOWPACK_SHORT_STEP_WORKS is set.
 // - From bare ground it succeeds with zero depth.
 //
 // Plan mode (FAKE_SNOWPACK_PLAN = JSON of { STATION: Plan }), for whole jobs:
@@ -18,7 +20,8 @@
 // 2 cm while losing most of its water). With `fail` it fails six hours in
 // when the input .sno has snow: on forecast runs (profiles on) for
 // 'forecast', on every run for 'always'; NEUTRAL stability succeeds unless
-// `neutralFails`. `cmPerTechHour` adds that much depth for every hour the
+// `neutralFails`, and a shorter calculation step only with `shortStepWorks`.
+// `cmPerTechHour` adds that much depth for every hour the
 // forcing's PSUM_TECH is on in the run's window (machine snow, as a seed
 // makes it). `onSno` starts that from the input .sno's HS_Last instead of
 // `cm` when the .sno holds snow (a seed on natural snow).
@@ -33,6 +36,7 @@ interface Plan {
   melt?: boolean;
   fail?: 'forecast' | 'always';
   neutralFails?: boolean;
+  shortStepWorks?: boolean;
 }
 
 const FIXTURES = join(
@@ -46,6 +50,7 @@ const end = args[args.indexOf('-e') + 1]!;
 const ini = readFileSync(args[args.indexOf('-c') + 1]!, 'utf8');
 const station = /^STATION1 = (\S+)/m.exec(ini)![1]!;
 const neutral = /^ATMOSPHERIC_STABILITY = NEUTRAL$/m.test(ini);
+const shortStep = !/^CALCULATION_STEP_LENGTH = 15\.0$/m.test(ini);
 const forecast = /^PROF_WRITE = true$/m.test(ini);
 const snoPath = join('input', `${station}.sno`);
 const sno = readFileSync(snoPath, 'utf8');
@@ -131,7 +136,8 @@ if (planText) {
   const failing =
     layers > 0 &&
     (plan.fail === 'always' || (plan.fail === 'forecast' && forecast)) &&
-    (!neutral || plan.neutralFails);
+    (!neutral || plan.neutralFails) &&
+    !(shortStep && plan.shortStepWorks);
   if (failing) {
     const t0 = at(profileDate);
     const lines = [0, 1, 2, 3, 4, 5, 6].map((h) =>
@@ -160,7 +166,11 @@ if (planText) {
   process.exit(0);
 }
 
-if (layers > 0 && !(neutral && !process.env.FAKE_SNOWPACK_NEUTRAL_FAILS)) {
+if (
+  layers > 0 &&
+  !(neutral && !process.env.FAKE_SNOWPACK_NEUTRAL_FAILS) &&
+  !(shortStep && process.env.FAKE_SNOWPACK_SHORT_STEP_WORKS)
+) {
   const factor = Number(process.env.FAKE_SNOWPACK_DEPTH_FACTOR ?? '1');
   const scaled = rows.map((r) => {
     const cols = r.trim().split(/\s+/);

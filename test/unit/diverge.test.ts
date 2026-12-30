@@ -179,7 +179,10 @@ async function withEnv<T>(
   }
 }
 
-const deep = (onDeepFailure: 'bare_ground' | 'throw') =>
+const deep = (
+  onDeepFailure: 'bare_ground' | 'throw',
+  techHours = new Set<string>(),
+) =>
   runPointResilient(deps, {
     resort,
     point,
@@ -188,10 +191,47 @@ const deep = (onDeepFailure: 'bare_ground' | 'throw') =>
     initialSno: thinSno,
     startDepthCm: 20,
     profileIntervalHours: null,
+    managed: { groomingHourUtc: null, techHours, techMmPerStep: 1 },
     onDeepFailure,
   });
 
-test('a failure on a deep column is run again with NEUTRAL stability', async () => {
+test('a failure on a deep column is first run again with a shorter step', async () => {
+  const run = await withEnv(
+    {
+      FAKE_SNOWPACK_DEPTH_FACTOR: '20',
+      FAKE_SNOWPACK_SUCCESS_CM: '20',
+      FAKE_SNOWPACK_SHORT_STEP_WORKS: '1',
+    },
+    () => deep('throw'),
+  );
+  assert.deepEqual(run.stepFallbacks, [
+    {
+      from: from.toISOString(),
+      to: to.toISOString(),
+      stepMinutes: 5,
+      message: LINE,
+    },
+  ]);
+  assert.deepEqual(run.fallbacks, []);
+  assert.equal(run.failedRuns.length, 1);
+  assert.equal(run.met.length, 73);
+  assert.ok(run.met.every((h) => h.snowDepthCm === 20));
+});
+
+test('a run with machine snow keeps its step, since PSUM_TECH is an amount per step', async () => {
+  const run = await withEnv(
+    {
+      FAKE_SNOWPACK_DEPTH_FACTOR: '20',
+      FAKE_SNOWPACK_SUCCESS_CM: '20',
+      FAKE_SNOWPACK_SHORT_STEP_WORKS: '1',
+    },
+    () => deep('throw', new Set([from.toISOString()])),
+  );
+  assert.deepEqual(run.stepFallbacks, []);
+  assert.equal(run.fallbacks.length, 1);
+});
+
+test('a deep-column failure a shorter step cannot fix is run again with NEUTRAL stability', async () => {
   const run = await withEnv(
     { FAKE_SNOWPACK_DEPTH_FACTOR: '20', FAKE_SNOWPACK_SUCCESS_CM: '20' },
     () => deep('throw'),
@@ -205,7 +245,8 @@ test('a failure on a deep column is run again with NEUTRAL stability', async () 
     },
   ]);
   assert.deepEqual(run.restarts, []);
-  assert.equal(run.failedRuns.length, 1);
+  assert.equal(run.stepFallbacks.length, 1);
+  assert.equal(run.failedRuns.length, 2);
   assert.equal(run.failedRuns[0]!.to.toISOString(), FAILED_AT);
   // The whole span again, from the same state: the column is kept.
   assert.equal(run.startedAt.getTime(), from.getTime());
@@ -213,15 +254,16 @@ test('a failure on a deep column is run again with NEUTRAL stability', async () 
   assert.ok(run.met.every((h) => h.snowDepthCm === 20));
 });
 
-test('a deep-column failure in a forecast that NEUTRAL cannot fix is thrown, with everything it tried', async () => {
+test('a deep-column failure in a forecast that no setting can fix is thrown, with everything it tried', async () => {
   await withEnv(
     { FAKE_SNOWPACK_DEPTH_FACTOR: '20', FAKE_SNOWPACK_NEUTRAL_FAILS: '1' },
     () =>
       assert.rejects(deep('throw'), (err: unknown) => {
         assert.ok(err instanceof ModelDivergedError);
         assert.equal(err.startedAt?.getTime(), from.getTime());
+        assert.equal(err.stepFallbacks.length, 1);
         assert.equal(err.fallbacks.length, 1);
-        assert.equal(err.failedRuns.length, 1);
+        assert.equal(err.failedRuns.length, 2);
         assert.deepEqual(err.restarts, []);
         // The refresh keeps the weather and reports the point like this.
         assert.equal(err.partial.forcing.length, 73);
@@ -253,6 +295,6 @@ test('a run that saves state never gives up: it restarts from bare ground as a l
       message: LINE,
     },
   ]);
-  assert.equal(run.failedRuns.length, 2);
+  assert.equal(run.failedRuns.length, 3);
   assert.equal(run.met.at(-1)!.time, to.toISOString());
 });

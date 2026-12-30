@@ -71,10 +71,14 @@ type RestartLog = NonNullable<
 type FallbackLog = NonNullable<
   ResultDocument['provenance']['stabilityFallbacks']
 >;
+type StepFallbackLog = NonNullable<
+  ResultDocument['provenance']['stepFallbacks']
+>;
 // What a job did to keep its runs going, for provenance.
 interface RunLog {
   restarts: RestartLog;
   fallbacks: FallbackLog;
+  stepFallbacks: StepFallbackLog;
 }
 
 interface ManagedRunInputs {
@@ -262,7 +266,11 @@ export class SnowModel {
     const points: PointResult[] = [];
     const retrievals: string[] = [];
     const gaps: ResultDocument['dataGaps'] = [];
-    const log: RunLog = { restarts: [], fallbacks: [] };
+    const log: RunLog = {
+      restarts: [],
+      fallbacks: [],
+      stepFallbacks: [],
+    };
     const managed = job.request.scenario === 'managed';
     const groomingDefault = job.request.groomingDefault ?? 'none';
     const observations = managed
@@ -622,6 +630,7 @@ export class SnowModel {
           : {}),
         bareGroundRestarts: uniqueRestarts(log.restarts),
         stabilityFallbacks: uniqueFallbacks(log.fallbacks),
+        stepFallbacks: uniqueFallbacks(log.stepFallbacks),
       },
       points,
       dataGaps: gaps,
@@ -692,8 +701,8 @@ export class SnowModel {
   // runPointResilient, recording every run that failed (including, when the
   // point cannot be modelled, the one it gave up on) and logging its restarts
   // and fallbacks. Runs that save state never give up: on a column too deep
-  // to drop they fall back to NEUTRAL stability and then to bare ground, so a
-  // lineage is never stuck on hours that always fail.
+  // to drop they fall back to a shorter step, then NEUTRAL stability, then
+  // bare ground, so a lineage is never stuck on hours that always fail.
   async #runResilient(
     job: Job,
     resort: Resort,
@@ -713,8 +722,7 @@ export class SnowModel {
   ): Promise<ResilientRun> {
     const record = async (
       failed: Array<{ run: PointRunResult; from: Date; to: Date }>,
-      restarts: ResilientRun['restarts'],
-      fallbacks: ResilientRun['fallbacks'],
+      did: Pick<ResilientRun, 'restarts' | 'fallbacks' | 'stepFallbacks'>,
     ) => {
       for (const f of failed)
         await this.#recordRun(
@@ -728,10 +736,17 @@ export class SnowModel {
           inputCheckpointId,
         );
       log?.restarts.push(
-        ...restarts.map((r) => ({ pointId: point.id, scenario, ...r })),
+        ...did.restarts.map((r) => ({ pointId: point.id, scenario, ...r })),
       );
       log?.fallbacks.push(
-        ...fallbacks.map((f) => ({ pointId: point.id, scenario, ...f })),
+        ...did.fallbacks.map((f) => ({ pointId: point.id, scenario, ...f })),
+      );
+      log?.stepFallbacks.push(
+        ...did.stepFallbacks.map((f) => ({
+          pointId: point.id,
+          scenario,
+          ...f,
+        })),
       );
     };
     try {
@@ -741,7 +756,7 @@ export class SnowModel {
         ...opts,
         onDeepFailure: kind === 'forecast' ? 'throw' : 'bare_ground',
       });
-      await record(run.failedRuns, run.restarts, run.fallbacks);
+      await record(run.failedRuns, run);
       return run;
     } catch (err) {
       if (err instanceof ModelDivergedError) {
@@ -751,8 +766,7 @@ export class SnowModel {
             ...err.failedRuns,
             { run: err.partial, from, to: err.failedAt ?? opts.to },
           ],
-          err.restarts,
-          err.fallbacks,
+          err,
         );
       }
       throw err;
@@ -1195,8 +1209,10 @@ function runFiles(run: PointRunResult, from: Date, to: Date): RunFiles {
 
 // One restart per point, scenario, time and reason: the managed chain's
 // trial runs can repeat a day.
-function uniqueFallbacks(log: FallbackLog): FallbackLog {
-  const seen = new Map<string, FallbackLog[number]>();
+function uniqueFallbacks<
+  F extends { pointId: string; scenario: string; from: string; to: string },
+>(log: F[]): F[] {
+  const seen = new Map<string, F>();
   for (const f of log)
     seen.set(`${f.pointId}|${f.scenario}|${f.from}|${f.to}`, f);
   return [...seen.values()].sort(

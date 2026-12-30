@@ -580,6 +580,20 @@ export const ResultDocument = z.object({
         }),
       )
       .optional(),
+    // Runs this job repeated with a shorter calculation step after SNOWPACK's
+    // computation failed on a column too deep to drop.
+    stepFallbacks: z
+      .array(
+        z.object({
+          pointId: z.string(),
+          scenario: z.enum(['natural', 'managed']),
+          from: isoTime,
+          to: isoTime,
+          stepMinutes: z.number().describe('minutes'),
+          message: z.string(),
+        }),
+      )
+      .optional(),
   }),
   points: z.array(PointResult),
   dataGaps: z.array(DataGap),

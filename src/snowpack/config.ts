@@ -24,6 +24,10 @@ export interface IniParams {
   // Replaces the template's ATMOSPHERIC_STABILITY for this run only: the
   // fallback for a run whose computation failed on a deep column.
   stability?: 'NEUTRAL';
+  // Replaces the template's calculation step for this run only, in minutes:
+  // the first fallback for a failed computation. Not for runs with technical
+  // snow, whose PSUM_TECH is an amount per step.
+  stepMinutes?: number;
   // Managed-snow inputs for this run. Left out, the run is natural snow and
   // the rendered ini is exactly the template.
   managed?: ManagedIni;
@@ -87,13 +91,24 @@ export function renderIni(template: string, p: IniParams): string {
     if (v === undefined) throw new Error(`unknown ini placeholder ${key}`);
     return v;
   });
-  const stable = p.stability
-    ? ini.replace(
-        /^ATMOSPHERIC_STABILITY = .*$/m,
-        `ATMOSPHERIC_STABILITY = ${p.stability}`,
+  let run = ini;
+  if (p.stability)
+    run = run.replace(
+      /^ATMOSPHERIC_STABILITY = .*$/m,
+      `ATMOSPHERIC_STABILITY = ${p.stability}`,
+    );
+  // Precipitation accumulates over one calculation step, so both change.
+  if (p.stepMinutes)
+    run = run
+      .replace(
+        /^CALCULATION_STEP_LENGTH = .*$/m,
+        `CALCULATION_STEP_LENGTH = ${p.stepMinutes.toFixed(1)}`,
       )
-    : ini;
-  return p.managed ? managedIni(stable, p.managed) : stable;
+      .replace(
+        /^PSUM::accumulate::period = .*$/m,
+        `PSUM::accumulate::period = ${p.stepMinutes * 60}`,
+      );
+  return p.managed ? managedIni(run, p.managed) : run;
 }
 
 // SMET timestamps are written without seconds' fraction or zone (tz = 0).
