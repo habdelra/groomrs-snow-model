@@ -64,6 +64,7 @@ export class ModelDivergedError extends Error {
   startedAt: Date | null = null;
   restarts: BareGroundRestart[] = [];
   fallbacks: StabilityFallback[] = [];
+  stepFallbacks: StepFallback[] = [];
   failedRuns: Array<{ run: PointRunResult; from: Date; to: Date }> = [];
   constructor(cause: SnowpackComputationError, partial: PointRunResult) {
     super(cause.message, { cause });
@@ -80,6 +81,16 @@ export interface StabilityFallback {
   from: string;
   to: string;
   stability: 'NEUTRAL';
+  // SNOWPACK's error line from the failed attempt.
+  message: string;
+}
+
+// A run repeated with a shorter calculation step after it failed on a column
+// too deep to drop.
+export interface StepFallback {
+  from: string;
+  to: string;
+  stepMinutes: number;
   // SNOWPACK's error line from the failed attempt.
   message: string;
 }
@@ -115,6 +126,8 @@ export async function runPoint(
     profileIntervalHours: number | null;
     // Overrides the template's ATMOSPHERIC_STABILITY for this run only.
     stability?: 'NEUTRAL';
+    // Overrides the template's calculation step for this run only.
+    stepMinutes?: number;
     // Grooming and machine snow for this run; left out for natural snow.
     managed?: {
       groomingHourUtc: number | null;
@@ -193,6 +206,7 @@ export async function runPoint(
       outputDir,
       profileIntervalHours: opts.profileIntervalHours,
       ...(opts.stability ? { stability: opts.stability } : {}),
+      ...(opts.stepMinutes ? { stepMinutes: opts.stepMinutes } : {}),
       ...(opts.managed
         ? {
             managed: {
@@ -276,12 +290,18 @@ export interface ResilientRun extends PointRunResult {
   startedAt: Date;
   restarts: BareGroundRestart[];
   fallbacks: StabilityFallback[];
+  stepFallbacks: StepFallback[];
   // Runs that stopped on a failed computation, each with the span it covered.
   failedRuns: Array<{ run: PointRunResult; from: Date; to: Date }>;
 }
 
 // Recoveries allowed within one run, of all kinds together.
-const MAX_RECOVERIES = 5;
+const MAX_RECOVERIES = 6;
+
+// The calculation step of a run repeated after a failed computation. The
+// template's 15 minutes can swing the surface temperature of deep snow past
+// SNOWPACK's bounds in calm air or as snowfall starts.
+const FALLBACK_STEP_MINUTES = 5;
 
 // runPoint, made to finish when SNOWPACK's computation fails ("Temperature
 // out of bound"), which it can on a melting centimetre or two of snow:
@@ -289,10 +309,13 @@ const MAX_RECOVERIES = 5;
 // 1. With less than thresholdCm of snow at the last hour before the failure,
 //    that snow is dropped and the run restarts from bare ground there. A
 //    column that thin carries nothing a rider could use.
-// 2. On a deeper column, the same span is run again with
-//    ATMOSPHERIC_STABILITY = NEUTRAL (SLF's operational setting), which
-//    completes where the default diverges.
-// 3. If that fails too: a run that saves state (`onDeepFailure:
+// 2. On a deeper column, the same span is run again with a shorter
+//    calculation step. A span with machine snow skips this: PSUM_TECH is an
+//    amount per step, so more steps would make more snow.
+// 3. If that fails too, the span is run again with ATMOSPHERIC_STABILITY =
+//    NEUTRAL (SLF's operational setting), keeping the shorter step if it was
+//    tried.
+// 4. If that fails too: a run that saves state (`onDeepFailure:
 //    'bare_ground'`) restarts from bare ground at the failure even so, so the
 //    season's state always moves on and a later refresh is never stuck on the
 //    same failing hours. A forecast (`'throw'`) throws ModelDivergedError, and
@@ -310,12 +333,14 @@ export async function runPointResilient(
 ): Promise<ResilientRun> {
   const restarts: BareGroundRestart[] = [];
   const fallbacks: StabilityFallback[] = [];
+  const stepFallbacks: StepFallback[] = [];
   const failedRuns: ResilientRun['failedRuns'] = [];
   const pieces: PointRunResult[] = [];
   let from = opts.from;
   let initialSno = opts.initialSno;
   let startDepthCm = opts.startDepthCm;
   let stability: 'NEUTRAL' | undefined = opts.stability;
+  let stepMinutes: number | undefined;
   for (;;) {
     try {
       const run = await runPoint(deps, {
@@ -323,6 +348,7 @@ export async function runPointResilient(
         from,
         initialSno,
         ...(stability ? { stability } : {}),
+        ...(stepMinutes ? { stepMinutes } : {}),
       });
       const joined = pieces.reduceRight((acc, p) => joinRuns(p, acc), run);
       return {
@@ -334,6 +360,7 @@ export async function runPointResilient(
         startedAt: from,
         restarts,
         fallbacks,
+        stepFallbacks,
         failedRuns,
       };
     } catch (err) {
@@ -342,10 +369,15 @@ export async function runPointResilient(
         err.startedAt = from;
         err.restarts = restarts;
         err.fallbacks = fallbacks;
+        err.stepFallbacks = stepFallbacks;
         err.failedRuns = failedRuns;
         return err;
       };
-      if (restarts.length + fallbacks.length >= MAX_RECOVERIES) throw giveUp();
+      if (
+        restarts.length + fallbacks.length + stepFallbacks.length >=
+        MAX_RECOVERIES
+      )
+        throw giveUp();
       const r = divergenceRestart(
         err.failedAt,
         err.partial.met,
@@ -354,12 +386,27 @@ export async function runPointResilient(
       );
       const thin = r.snowDepthCm < thresholdCm;
       if (!thin && stability !== 'NEUTRAL') {
-        // Same span, same start, more robust stability.
+        // Same span, same start, more robust numerics.
         failedRuns.push({
           run: err.partial,
           from,
           to: err.failedAt ?? opts.to,
         });
+        // Only the hours this span simulates: a forecast split in two gets the
+        // whole window's machine-snow hours for both parts.
+        const machineSnow = [...(opts.managed?.techHours ?? [])].some(
+          (h) => h >= from.toISOString() && h <= opts.to.toISOString(),
+        );
+        if (!stepMinutes && !machineSnow) {
+          stepMinutes = FALLBACK_STEP_MINUTES;
+          stepFallbacks.push({
+            from: from.toISOString(),
+            to: opts.to.toISOString(),
+            stepMinutes,
+            message: err.line,
+          });
+          continue;
+        }
         fallbacks.push({
           from: from.toISOString(),
           to: opts.to.toISOString(),

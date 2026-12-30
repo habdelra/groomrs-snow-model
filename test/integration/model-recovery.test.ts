@@ -231,7 +231,11 @@ describe('model recovery with a fake SNOWPACK', () => {
     assert.deepEqual(summit!.files.runs, []);
     assert.ok(summit!.files.runId);
     assert.equal(summit!.state.snowDepthCm, 30);
-    // NEUTRAL stability was tried first.
+    // A shorter step, then NEUTRAL stability, were tried first.
+    assert.deepEqual(
+      doc.provenance.stepFallbacks!.map((f) => [f.pointId, f.from]),
+      [['summit', doc.window.from]],
+    );
     assert.deepEqual(
       doc.provenance.stabilityFallbacks!.map((f) => [f.pointId, f.from]),
       [['summit', doc.window.from]],

@@ -11,14 +11,23 @@
 //   depth to make it a deep column.
 // - A run with ATMOSPHERIC_STABILITY = NEUTRAL succeeds unless
 //   FAKE_SNOWPACK_NEUTRAL_FAILS is set, with FAKE_SNOWPACK_SUCCESS_CM of snow.
+//   So does one with a shorter calculation step when
+//   FAKE_SNOWPACK_SHORT_STEP_WORKS is set.
 // - From bare ground it succeeds with zero depth.
+//
+// Failure-list mode (FAKE_SNOWPACK_FAILURES = JSON of Failure[], in time
+// order), for several failures in one run: a run stops at the first failure
+// more than two hours after its start, with `cm` of snow, unless it has the
+// setting that failure `passesWith`. Past them all it succeeds with
+// FAKE_SNOWPACK_SUCCESS_CM of snow.
 //
 // Plan mode (FAKE_SNOWPACK_PLAN = JSON of { STATION: Plan }), for whole jobs:
 // a run succeeds with `cm` of snow throughout (`melt`: falling from `cm` to
 // 2 cm while losing most of its water). With `fail` it fails six hours in
 // when the input .sno has snow: on forecast runs (profiles on) for
 // 'forecast', on every run for 'always'; NEUTRAL stability succeeds unless
-// `neutralFails`. `cmPerTechHour` adds that much depth for every hour the
+// `neutralFails`, and a shorter calculation step only with `shortStepWorks`.
+// `cmPerTechHour` adds that much depth for every hour the
 // forcing's PSUM_TECH is on in the run's window (machine snow, as a seed
 // makes it). `onSno` starts that from the input .sno's HS_Last instead of
 // `cm` when the .sno holds snow (a seed on natural snow).
@@ -33,6 +42,14 @@ interface Plan {
   melt?: boolean;
   fail?: 'forecast' | 'always';
   neutralFails?: boolean;
+  shortStepWorks?: boolean;
+}
+
+interface Failure {
+  // When the computation fails, UTC, as 2025-12-01T21:15:00.
+  at: string;
+  cm: number;
+  passesWith?: 'shorter step' | 'NEUTRAL';
 }
 
 const FIXTURES = join(
@@ -46,6 +63,7 @@ const end = args[args.indexOf('-e') + 1]!;
 const ini = readFileSync(args[args.indexOf('-c') + 1]!, 'utf8');
 const station = /^STATION1 = (\S+)/m.exec(ini)![1]!;
 const neutral = /^ATMOSPHERIC_STABILITY = NEUTRAL$/m.test(ini);
+const shortStep = !/^CALCULATION_STEP_LENGTH = 15\.0$/m.test(ini);
 const forecast = /^PROF_WRITE = true$/m.test(ini);
 const snoPath = join('input', `${station}.sno`);
 const sno = readFileSync(snoPath, 'utf8');
@@ -123,6 +141,31 @@ function fail(line: string) {
   process.exit(1);
 }
 
+// The output up to `ts`, `cm` deep, and SNOWPACK's log of a failure there.
+function failAt(ts: string, cm: number) {
+  const lines: string[] = [];
+  for (let t = at(profileDate); t <= at(ts); t += HOUR)
+    lines.push(row(t, cm, cm * 3));
+  writeFileSync(out, `${head}[DATA]\n${lines.join('\n')}\n`);
+  fail(
+    `${ts}] [Snowpack.cc:998] Temperature out of bound at beginning of iteration!\n[E] [${ts}] [Snowpack.cc:2170] Snowpack computation not completed\n`,
+  );
+}
+
+const failuresText = process.env.FAKE_SNOWPACK_FAILURES;
+if (failuresText) {
+  const next = (JSON.parse(failuresText) as Failure[]).find(
+    (f) =>
+      at(f.at) > at(profileDate) + 2 * HOUR &&
+      !(f.passesWith === 'shorter step' && shortStep) &&
+      !(f.passesWith === 'NEUTRAL' && neutral),
+  );
+  if (next) failAt(next.at, next.cm);
+  const cm = Number(process.env.FAKE_SNOWPACK_SUCCESS_CM ?? '0');
+  succeed(() => [cm, cm * 3]);
+  process.exit(0);
+}
+
 const planText = process.env.FAKE_SNOWPACK_PLAN;
 if (planText) {
   const plan = (JSON.parse(planText) as Record<string, Plan>)[station] ?? {
@@ -131,17 +174,11 @@ if (planText) {
   const failing =
     layers > 0 &&
     (plan.fail === 'always' || (plan.fail === 'forecast' && forecast)) &&
-    (!neutral || plan.neutralFails);
+    (!neutral || plan.neutralFails) &&
+    !(shortStep && plan.shortStepWorks);
   if (failing) {
-    const t0 = at(profileDate);
-    const lines = [0, 1, 2, 3, 4, 5, 6].map((h) =>
-      row(t0 + h * HOUR, plan.cm, plan.cm * 3),
-    );
-    writeFileSync(out, `${head}[DATA]\n${lines.join('\n')}\n`);
-    const ts = new Date(t0 + 6 * HOUR + 15 * 60_000).toISOString().slice(0, 19);
-    fail(
-      `${ts}] [Snowpack.cc:998] Temperature out of bound at beginning of iteration!\n[E] [${ts}] [Snowpack.cc:2170] Snowpack computation not completed\n`,
-    );
+    const t = at(profileDate) + 6 * HOUR + 15 * 60_000;
+    failAt(new Date(t).toISOString().slice(0, 19), plan.cm);
   }
   if (plan.cmPerTechHour) {
     const start =
@@ -160,7 +197,11 @@ if (planText) {
   process.exit(0);
 }
 
-if (layers > 0 && !(neutral && !process.env.FAKE_SNOWPACK_NEUTRAL_FAILS)) {
+if (
+  layers > 0 &&
+  !(neutral && !process.env.FAKE_SNOWPACK_NEUTRAL_FAILS) &&
+  !(shortStep && process.env.FAKE_SNOWPACK_SHORT_STEP_WORKS)
+) {
   const factor = Number(process.env.FAKE_SNOWPACK_DEPTH_FACTOR ?? '1');
   const scaled = rows.map((r) => {
     const cols = r.trim().split(/\s+/);
